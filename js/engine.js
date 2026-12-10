@@ -38,6 +38,108 @@
     return n < 10 ? "0" + n : String(n);
   }
 
+  function extractExportDateFromFilename(filename) {
+    const name = cleanText(filename);
+    if (!name) return null;
+
+    // 1) YYYY-MM-DD-HH-MM-SS or YYYY-MM-DD_HH-MM-SS or YYYY-MM-DD HH.MM.SS (e.g. export-raspisanie_po_ekzamenam-2026-12-10-09-28-20.xlsx)
+    let m = name.match(/(20\d{2})[-_.](\d{2})[-_.](\d{2})[-_. T](\d{2})[-_.:](\d{2})(?:[-_.:](\d{2}))?/);
+    if (m) {
+      const y = parseInt(m[1], 10);
+      const mo = parseInt(m[2], 10);
+      const d = parseInt(m[3], 10);
+      const hh = parseInt(m[4], 10);
+      const mm = parseInt(m[5], 10);
+      const ss = m[6] !== undefined ? parseInt(m[6], 10) : null;
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31 && hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59) {
+        return {
+          iso: `${y}-${pad2(mo)}-${pad2(d)}T${pad2(hh)}:${pad2(mm)}${ss !== null ? ":" + pad2(ss) : ""}`,
+          display: `${pad2(d)}.${pad2(mo)}.${y} ${pad2(hh)}:${pad2(mm)}`,
+          displayFull: `${pad2(d)}.${pad2(mo)}.${y} ${pad2(hh)}:${pad2(mm)}${ss !== null ? ":" + pad2(ss) : ""}`,
+          source: "filename"
+        };
+      }
+    }
+
+    // 2) DD.MM.YYYY_HH-MM or DD-MM-YYYY HH:MM
+    m = name.match(/(\d{2})[-_.](\d{2})[-_.](20\d{2})(?:[-_. T](\d{2})[-_.:](\d{2})(?:[-_.:](\d{2}))?)?/);
+    if (m) {
+      const d = parseInt(m[1], 10);
+      const mo = parseInt(m[2], 10);
+      const y = parseInt(m[3], 10);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        const hasTime = m[4] !== undefined && m[5] !== undefined;
+        const hh = hasTime ? parseInt(m[4], 10) : 0;
+        const mm = hasTime ? parseInt(m[5], 10) : 0;
+        const ss = m[6] !== undefined ? parseInt(m[6], 10) : null;
+        return {
+          iso: hasTime
+            ? `${y}-${pad2(mo)}-${pad2(d)}T${pad2(hh)}:${pad2(mm)}${ss !== null ? ":" + pad2(ss) : ""}`
+            : `${y}-${pad2(mo)}-${pad2(d)}`,
+          display: hasTime ? `${pad2(d)}.${pad2(mo)}.${y} ${pad2(hh)}:${pad2(mm)}` : `${pad2(d)}.${pad2(mo)}.${y}`,
+          displayFull: hasTime
+            ? `${pad2(d)}.${pad2(mo)}.${y} ${pad2(hh)}:${pad2(mm)}${ss !== null ? ":" + pad2(ss) : ""}`
+            : `${pad2(d)}.${pad2(mo)}.${y}`,
+          source: "filename"
+        };
+      }
+    }
+
+    // 3) YYYY-MM-DD only
+    m = name.match(/(20\d{2})[-_.](\d{2})[-_.](\d{2})/);
+    if (m) {
+      const y = parseInt(m[1], 10);
+      const mo = parseInt(m[2], 10);
+      const d = parseInt(m[3], 10);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        return {
+          iso: `${y}-${pad2(mo)}-${pad2(d)}`,
+          display: `${pad2(d)}.${pad2(mo)}.${y}`,
+          displayFull: `${pad2(d)}.${pad2(mo)}.${y}`,
+          source: "filename"
+        };
+      }
+    }
+
+    return null;
+  }
+
+  function serializeBaselineJs(payload) {
+    const cleanPayload = {
+      sourceName: payload.sourceName || "Выгрузка Excel",
+      exportDateDisplay: payload.exportDateDisplay || "",
+      exportDateIso: payload.exportDateIso || "",
+      publishedAt: payload.publishedAt || new Date().toISOString(),
+      title: payload.title || "РАСПИСАНИЕ ЭКЗАМЕНОВ",
+      headers: payload.headers || [],
+      rows: payload.rows || []
+    };
+    return (
+      "/* Актуальная выгрузка расписания экзаменов АУНГ (автогенерация) */\n" +
+      "window.EXAM_BASELINE_DATA = " +
+      JSON.stringify(cleanPayload) +
+      ";\n"
+    );
+  }
+
+  function deserializeBaselineJs(jsText) {
+    if (!jsText || typeof jsText !== "string") {
+      throw new Error("Пустой файл датасета.");
+    }
+    const marker = "window.EXAM_BASELINE_DATA";
+    const idx = jsText.indexOf(marker);
+    if (idx === -1) {
+      throw new Error("Неверный формат файла данных (не найден window.EXAM_BASELINE_DATA).");
+    }
+    const eqIdx = jsText.indexOf("=", idx + marker.length);
+    if (eqIdx === -1) {
+      throw new Error("Неверный формат присваивания данных.");
+    }
+    let jsonPart = jsText.slice(eqIdx + 1).trim();
+    if (jsonPart.endsWith(";")) jsonPart = jsonPart.slice(0, -1).trim();
+    return JSON.parse(jsonPart);
+  }
+
   function parseDateValue(val) {
     if (val === null || val === undefined || val === "") return null;
 
@@ -362,14 +464,29 @@
       });
     }
 
+    const extractedDate =
+      (meta && meta.exportDateDisplay)
+        ? {
+            display: meta.exportDateDisplay,
+            iso: meta.exportDateIso || "",
+            source: meta.exportDateSource || "meta"
+          }
+        : extractExportDateFromFilename(meta && meta.sourceName);
+
     return {
       meta: {
         sourceName: (meta && meta.sourceName) || "Выгрузка Excel",
         title: (meta && meta.title) || "РАСПИСАНИЕ ЭКЗАМЕНОВ",
+        exportDateDisplay: extractedDate ? extractedDate.display : "",
+        exportDateIso: extractedDate ? extractedDate.iso : "",
+        exportDateSource: extractedDate ? extractedDate.source : "",
+        publishedAt: (meta && meta.publishedAt) || "",
         importedAt: new Date().toISOString(),
         rawRowCount: rows.length,
         eventCount: events.length
       },
+      headers,
+      rawRows: rows,
       events
     };
   }
@@ -415,15 +532,43 @@
     }
 
     const headers = aoa[headerRowIdx];
-    const dataRows = aoa.slice(headerRowIdx + 1);
+    const dataRows = aoa.slice(headerRowIdx + 1).filter((r) => {
+      if (!Array.isArray(r) || isFooterRow(r)) return false;
+      return r.some((cell) => cleanText(cell) !== "");
+    });
     return normalizeRows(dataRows, headers, { sourceName: sourceName || sheetName, title });
   }
 
   function parseBaseline(baselineObj) {
     return normalizeRows(baselineObj.rows || [], baselineObj.headers || [], {
       sourceName: baselineObj.sourceName,
-      title: baselineObj.title
+      title: baselineObj.title,
+      exportDateDisplay: baselineObj.exportDateDisplay || "",
+      exportDateIso: baselineObj.exportDateIso || "",
+      publishedAt: baselineObj.publishedAt || ""
     });
+  }
+
+  function extractAvailableMonths(rawEvents) {
+    const map = new Map();
+    (rawEvents || []).forEach((ev) => {
+      if (!ev.monthKey || !ev.dateObj) return;
+      if (!map.has(ev.monthKey)) {
+        map.set(ev.monthKey, {
+          key: ev.monthKey,
+          year: ev.dateObj.year,
+          month: ev.dateObj.month,
+          label: `${MONTH_NAMES_RU[ev.dateObj.month - 1]} ${ev.dateObj.year}`,
+          shortLabel: `${MONTH_SHORT_RU[ev.dateObj.month - 1]} ${ev.dateObj.year}`,
+          count: 0,
+          students: 0
+        });
+      }
+      const mObj = map.get(ev.monthKey);
+      mObj.count++;
+      mObj.students += ev.students || 0;
+    });
+    return Array.from(map.values()).sort((a, b) => a.key.localeCompare(b.key));
   }
 
   function analyzeSchedule(rawEvents, options) {
@@ -436,7 +581,7 @@
         severity: "ok",
         hasCritical: false,
         hasProctorConflict: false,
-        hasRoleConflict: false,
+        hasSelfProctoring: false,
         hasRoomConflict: false,
         hasMissingProctor: false,
         hasOnlineNoProctor: false,
@@ -450,7 +595,6 @@
     );
 
     const bySlotProctor = new Map();
-    const bySlotExaminer = new Map();
     const bySlotRoom = new Map();
 
     events.forEach((ev) => {
@@ -461,13 +605,6 @@
           if (!bySlotProctor.has(k)) bySlotProctor.set(k, { proctor: p, dateIso: ev.dateIso, dateDisplay: ev.dateDisplay, time: ev.time, events: [] });
           bySlotProctor.get(k).events.push(ev);
         });
-
-        // Examiners index
-        if (ev.examiner) {
-          const k = `${ev.slotKey}|${normKey(ev.examiner)}`;
-          if (!bySlotExaminer.has(k)) bySlotExaminer.set(k, { examiner: ev.examiner, dateIso: ev.dateIso, dateDisplay: ev.dateDisplay, time: ev.time, events: [] });
-          bySlotExaminer.get(k).events.push(ev);
-        }
 
         // Physical rooms index
         if (ev.room && !ev.isOnline) {
@@ -480,7 +617,7 @@
 
     const issueGroups = {
       proctorConflicts: [],
-      roleConflicts: [],
+      selfProctoring: [],
       roomConflicts: [],
       missingProctor: [],
       onlineNoProctor: [],
@@ -522,47 +659,37 @@
       }
     });
 
-    // 2. Critical: Same person is both Examiner and Proctor at the same date & time
-    let rcIdx = 0;
-    bySlotProctor.forEach((pEntry, key) => {
-      if (bySlotExaminer.has(key)) {
-        rcIdx++;
-        const eEntry = bySlotExaminer.get(key);
-        const groupId = `RC-${rcIdx}`;
-        const examDiscs = Array.from(new Set(eEntry.events.map((e) => e.discipline)));
-        const procDiscs = Array.from(new Set(pEntry.events.map((e) => e.discipline)));
-        const procRooms = Array.from(new Set(pEntry.events.map((e) => e.room)));
-        const detail = `${pEntry.proctor} одновременно Экзаменатор (${examDiscs.join(", ")}) и Проктор (${procDiscs.join(", ")} — ${procRooms.join(", ")})`;
-
-        const involvedMap = new Map();
-        eEntry.events.forEach((e) => involvedMap.set(e.id, e));
-        pEntry.events.forEach((e) => involvedMap.set(e.id, e));
-        const involved = Array.from(involvedMap.values());
-
-        issueGroups.roleConflicts.push({
+    // 2. Critical: Self-proctoring (Examiner is assigned as Proctor on their OWN exam event)
+    // Note: Being Examiner in Room A and Proctor in Room B at the same time is ALLOWED (examiner is not physically at their own exam).
+    let spIdx = 0;
+    events.forEach((ev) => {
+      if (!ev.examiner || !ev.proctors.length) return;
+      const examKey = normKey(ev.examiner);
+      const matchedProctor = ev.proctors.find((p) => normKey(p) === examKey);
+      if (matchedProctor) {
+        spIdx++;
+        const groupId = `SP-${spIdx}`;
+        const detail = `${ev.examiner} указан одновременно экзаменатором и проктором на собственном экзамене (${ev.discipline}, ${ev.stream}, ${ev.room || "—"})`;
+        issueGroups.selfProctoring.push({
           id: groupId,
-          code: "ROLE_CONFLICT",
+          code: "SELF_PROCTORING",
           severity: "critical",
-          person: pEntry.proctor,
-          dateIso: pEntry.dateIso,
-          dateDisplay: pEntry.dateDisplay,
-          time: pEntry.time,
-          examinerEvents: eEntry.events,
-          proctorEvents: pEntry.events,
-          events: involved,
+          person: ev.examiner,
+          dateIso: ev.dateIso,
+          dateDisplay: ev.dateDisplay,
+          time: ev.time,
+          event: ev,
+          events: [ev],
           detail
         });
-
-        involved.forEach((ev) => {
-          ev.hasCritical = true;
-          ev.hasRoleConflict = true;
-          ev.issues.push({
-            code: "ROLE_CONFLICT",
-            severity: "critical",
-            label: "Конфликт ролей (экз. + проктор)",
-            detail,
-            groupId
-          });
+        ev.hasCritical = true;
+        ev.hasSelfProctoring = true;
+        ev.issues.push({
+          code: "SELF_PROCTORING",
+          severity: "critical",
+          label: "Самопрокторинг (свой экзамен)",
+          detail,
+          groupId
         });
       }
     });
@@ -770,7 +897,7 @@
             eventsCount: 0,
             studentsTotal: 0,
             proctorConflictSlots: new Set(),
-            roleConflictSlots: new Set()
+            selfProctoringEvents: 0
           });
         }
         const st = proctorMap.get(p);
@@ -792,7 +919,7 @@
             eventsCount: 0,
             studentsTotal: 0,
             missingProctorEvents: 0,
-            roleConflictSlots: new Set()
+            selfProctoringEvents: 0
           });
         }
         const st = examinerMap.get(ev.examiner);
@@ -834,12 +961,12 @@
         proctorMap.get(c.person).proctorConflictSlots.add(`${c.dateIso}|${c.time}`);
       }
     });
-    issueGroups.roleConflicts.forEach((c) => {
+    issueGroups.selfProctoring.forEach((c) => {
       if (proctorMap.has(c.person)) {
-        proctorMap.get(c.person).roleConflictSlots.add(`${c.dateIso}|${c.time}`);
+        proctorMap.get(c.person).selfProctoringEvents++;
       }
       if (examinerMap.has(c.person)) {
-        examinerMap.get(c.person).roleConflictSlots.add(`${c.dateIso}|${c.time}`);
+        examinerMap.get(c.person).selfProctoringEvents++;
       }
     });
 
@@ -856,8 +983,8 @@
         eventsCount: s.eventsCount,
         studentsTotal: s.studentsTotal,
         proctorConflicts: s.proctorConflictSlots.size,
-        roleConflicts: s.roleConflictSlots.size,
-        totalConflicts: s.proctorConflictSlots.size + s.roleConflictSlots.size
+        selfProctoringCount: s.selfProctoringEvents,
+        totalConflicts: s.proctorConflictSlots.size + s.selfProctoringEvents
       }))
       .sort((a, b) => b.totalConflicts - a.totalConflicts || b.slotsCount - a.slotsCount || b.studentsTotal - a.studentsTotal);
 
@@ -871,9 +998,9 @@
         eventsCount: s.eventsCount,
         studentsTotal: s.studentsTotal,
         missingProctorEvents: s.missingProctorEvents,
-        roleConflicts: s.roleConflictSlots.size
+        selfProctoringCount: s.selfProctoringEvents
       }))
-      .sort((a, b) => b.roleConflicts - a.roleConflicts || b.eventsCount - a.eventsCount || b.studentsTotal - a.studentsTotal);
+      .sort((a, b) => b.selfProctoringCount - a.selfProctoringCount || b.eventsCount - a.eventsCount || b.studentsTotal - a.studentsTotal);
 
     const dualRoleStats = [];
     proctorMap.forEach((pSt, name) => {
@@ -885,12 +1012,12 @@
           asExaminerEvents: eSt.eventsCount,
           asProctorSlots: pSt.slots.size,
           asProctorEvents: pSt.eventsCount,
-          sameSlotConflicts: pSt.roleConflictSlots.size,
+          selfProctoringCount: pSt.selfProctoringEvents,
           totalSlots: new Set([...eSt.slots, ...pSt.slots]).size
         });
       }
     });
-    dualRoleStats.sort((a, b) => b.sameSlotConflicts - a.sameSlotConflicts || b.totalSlots - a.totalSlots);
+    dualRoleStats.sort((a, b) => b.selfProctoringCount - a.selfProctoringCount || b.totalSlots - a.totalSlots);
 
     const roomStats = Array.from(roomMap.values())
       .map((r) => {
@@ -927,11 +1054,11 @@
       totalStudents,
       criticalGroupsCount:
         issueGroups.proctorConflicts.length +
-        issueGroups.roleConflicts.length +
+        issueGroups.selfProctoring.length +
         issueGroups.roomConflicts.length,
       criticalEventsCount: events.filter((e) => e.hasCritical).length,
       proctorConflictCount: issueGroups.proctorConflicts.length,
-      roleConflictCount: issueGroups.roleConflicts.length,
+      selfProctoringCount: issueGroups.selfProctoring.length,
       roomConflictCount: issueGroups.roomConflicts.length,
       missingProctorCount: issueGroups.missingProctor.length,
       onlineMissingProctorCount: issueGroups.onlineNoProctor.length,
@@ -1026,7 +1153,7 @@
         if (status === "any_problem" && !ev.hasAnyProblem) return false;
         if (status === "critical" && !ev.hasCritical) return false;
         if (status === "proctor_conflict" && !ev.hasProctorConflict) return false;
-        if (status === "role_conflict" && !ev.hasRoleConflict) return false;
+        if (status === "self_proctoring" && !ev.hasSelfProctoring) return false;
         if (status === "room_conflict" && !ev.hasRoomConflict) return false;
         if (status === "missing_proctor" && !ev.hasMissingProctor) return false;
         if (status === "online_no_proctor" && !ev.hasOnlineNoProctor) return false;
@@ -1066,6 +1193,8 @@
     const summaryAoa = [
       ["Отчет о контроле расписания экзаменов АУНГ", ""],
       ["Источник данных", (meta && meta.sourceName) || "Выгрузка"],
+      ["Дата выгрузки из файла", (meta && meta.exportDateDisplay) || "Не указана"],
+      ["Период анализа", (meta && meta.periodLabel) || "Все месяцы"],
       ["Заголовок документа", (meta && meta.title) || ""],
       ["Дата формирования отчета", new Date().toLocaleString("ru-RU")],
       ["Учитывать «Онлайн» в ошибках прокторов", analysis.options.includeOnlineProctor ? "Да" : "Нет"],
@@ -1075,7 +1204,7 @@
       ["Всего студенто-экзаменов", k.totalStudents],
       ["Критических конфликтов (групп)", k.criticalGroupsCount],
       ["  — Проктор в 2+ аудиториях одновременно", k.proctorConflictCount],
-      ["  — Конфликт ролей (Экзаменатор + Проктор)", k.roleConflictCount],
+      ["  — Самопрокторинг (экзаменатор = проктор на своем экзамене)", k.selfProctoringCount],
       ["  — Разные дисциплины в одной аудитории", k.roomConflictCount],
       ["Событий без проктора (ошибка)", k.missingProctorCount],
       ["Онлайн-событий без проктора (инфо)", k.onlineMissingProctorCount],
@@ -1100,20 +1229,16 @@
     if (pcAoa.length === 1) pcAoa.push(["Конфликтов не обнаружено"]);
     appendSheet(wb, "Конфликты прокторов", pcAoa, XLSX);
 
-    // 3. Role conflicts
-    const rcAoa = [
-      ["Код", "Дата", "Время", "Сотрудник", "Роль в событии", "Поток", "Дисциплина", "Аудитория", "Кол-во студ."]
+    // 3. Self-proctoring
+    const spAoa = [
+      ["Код", "Дата", "Время", "Сотрудник (Экзаменатор и Проктор)", "Поток", "Дисциплина", "Аудитория", "Кол-во студ."]
     ];
-    g.roleConflicts.forEach((c) => {
-      c.examinerEvents.forEach((ev) => {
-        rcAoa.push([c.id, ev.dateDisplay, ev.time, c.person, "Экзаменатор", ev.stream, ev.discipline, ev.room, ev.students]);
-      });
-      c.proctorEvents.forEach((ev) => {
-        rcAoa.push([c.id, ev.dateDisplay, ev.time, c.person, "Проктор", ev.stream, ev.discipline, ev.room, ev.students]);
-      });
+    g.selfProctoring.forEach((c) => {
+      const ev = c.event;
+      spAoa.push([c.id, ev.dateDisplay, ev.time, c.person, ev.stream, ev.discipline, ev.room, ev.students]);
     });
-    if (rcAoa.length === 1) rcAoa.push(["Конфликтов ролей не обнаружено"]);
-    appendSheet(wb, "Конфликт ролей", rcAoa, XLSX);
+    if (spAoa.length === 1) spAoa.push(["Случаев самопрокторинга не обнаружено"]);
+    appendSheet(wb, "Самопрокторинг", spAoa, XLSX);
 
     // 4. Room discipline conflicts
     const rmAoa = [
@@ -1247,6 +1372,9 @@
     MONTH_SHORT_RU,
     cleanText,
     normKey,
+    extractExportDateFromFilename,
+    serializeBaselineJs,
+    deserializeBaselineJs,
     parseDateValue,
     parseTimeValue,
     parsePrograms,
@@ -1257,6 +1385,7 @@
     parseWorkbook,
     parseBaseline,
     normalizeRows,
+    extractAvailableMonths,
     analyzeSchedule,
     filterEvents,
     buildErrorReportWorkbook,

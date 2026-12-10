@@ -25,7 +25,10 @@
       <div class="brand">
         <div class="brand-badge" aria-hidden="true">АУНГ</div>
         <div class="brand-text">
-          <h1>Контроль расписания экзаменов</h1>
+          <div class="brand-title-row">
+            <h1>Контроль расписания экзаменов</h1>
+            <span id="exportDateBadge" class="export-date-pill" hidden></span>
+          </div>
           <div class="brand-sub" id="datasetSubtitle">Загрузка выгрузки...</div>
         </div>
       </div>
@@ -37,8 +40,8 @@
           <input type="file" id="excelFileInput" accept=".xlsx,.xls,.csv" hidden />
         </label>
 
-        <button type="button" id="btnResetBaseline" class="btn btn-ghost" hidden title="Вернуться к встроенной выгрузке">
-          ↺ Встроенная
+        <button type="button" id="btnResetBaseline" class="btn btn-ghost" hidden title="Вернуться к опубликованной общей выгрузке">
+          ↺ К опубликованной
         </button>
 
         <div class="action-divider"></div>
@@ -71,6 +74,15 @@
   </header>
 
   <main class="container">
+    <!-- Global Period (Month) Selector Bar -->
+    <section class="period-bar" aria-label="Глобальный выбор периода">
+      <div class="period-bar-left">
+        <span class="period-label">📆 Период данных:</span>
+        <div class="period-pills" id="globalPeriodPills"></div>
+      </div>
+      <div class="period-meta" id="globalPeriodMeta"></div>
+    </section>
+
     <!-- Global Filter Bar -->
     <section class="filter-panel" aria-label="Фильтры расписания">
       <div class="filter-row filter-row-main">
@@ -157,7 +169,7 @@
             <option value="any_problem">Все с проблемами</option>
             <option value="critical">Критические конфликты</option>
             <option value="proctor_conflict">— Конфликт проктора (2+ ауд.)</option>
-            <option value="role_conflict">— Конфликт ролей (экз.+прокт.)</option>
+            <option value="self_proctoring">— Самопрокторинг (свой экзамен)</option>
             <option value="room_conflict">— Конфликт аудитории (разн. дисц.)</option>
             <option value="missing_proctor">Не назначен проктор</option>
             <option value="online_no_proctor">Онлайн без проктора</option>
@@ -179,15 +191,15 @@
 
     <!-- Navigation Tabs -->
     <nav class="tabs-bar" role="tablist" aria-label="Разделы дашборда">
-      <button type="button" class="tab-btn active" role="tab" data-tab="overview" aria-selected="true">
-        <span class="tab-ico">📊</span>
-        <span>Обзор и контроль</span>
-        <span class="tab-badge badge-danger" id="tabBadgeCritical" hidden>0</span>
-      </button>
-      <button type="button" class="tab-btn" role="tab" data-tab="calendar" aria-selected="false">
+      <button type="button" class="tab-btn active" role="tab" data-tab="calendar" aria-selected="true">
         <span class="tab-ico">📅</span>
         <span>Календарь экзаменов</span>
         <span class="tab-badge badge-primary" id="tabBadgeDays">0 дн.</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="overview" aria-selected="false">
+        <span class="tab-ico">📊</span>
+        <span>Обзор и контроль</span>
+        <span class="tab-badge badge-danger" id="tabBadgeCritical" hidden>0</span>
       </button>
       <button type="button" class="tab-btn" role="tab" data-tab="rooms" aria-selected="false">
         <span class="tab-ico">🏛</span>
@@ -204,11 +216,11 @@
       </button>
     </nav>
 
-    <!-- TAB 1: Overview & Anomaly Control -->
-    <section class="tab-panel active" id="panel-overview" role="tabpanel"></section>
+    <!-- TAB 1: Exam Calendar (Default) -->
+    <section class="tab-panel active" id="panel-calendar" role="tabpanel"></section>
 
-    <!-- TAB 2: Exam Calendar -->
-    <section class="tab-panel" id="panel-calendar" role="tabpanel"></section>
+    <!-- TAB 2: Overview & Anomaly Control -->
+    <section class="tab-panel" id="panel-overview" role="tabpanel"></section>
 
     <!-- TAB 3: Auditorium Load Matrix -->
     <section class="tab-panel" id="panel-rooms" role="tabpanel"></section>

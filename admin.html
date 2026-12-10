@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Публикация расписания экзаменов — Админ-панель АУНГ</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">АУНГ</div>
+        <div class="brand-text">
+          <div class="brand-title-row">
+            <h1>Публикация выгрузки расписания</h1>
+            <span class="pill pill-warning">Скрытая панель администратора</span>
+          </div>
+          <div class="brand-sub">Обновление общего датасета на GitHub Pages и управление историей версий</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <a href="./index.html" class="btn btn-secondary">↗ Открыть дашборд</a>
+        <button type="button" id="btnThemeToggle" class="btn btn-icon" title="Переключить тему" aria-label="Переключить тему">🌙</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="admin-container">
+    <!-- 1. GitHub Auth Card -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">1. Авторизация в GitHub (Fine-grained PAT)</h2>
+          <div class="card-subtitle">Токен хранится только в вашем браузере и используется для записи файла данных в репозиторий</div>
+        </div>
+        <span id="authStatusPill" class="pill pill-muted">Не проверен</span>
+      </div>
+
+      <div class="admin-form-grid">
+        <div class="admin-field">
+          <label for="ghTokenInput">GitHub Personal Access Token</label>
+          <div class="input-wrap">
+            <input type="password" id="ghTokenInput" placeholder="github_pat_..." autocomplete="off" style="padding-left:11px !important; padding-right:36px !important" />
+            <button type="button" id="btnToggleTokenVis" class="input-clear" title="Показать/скрыть токен" style="background:transparent;font-size:13px">👁</button>
+          </div>
+        </div>
+        <button type="button" id="btnCheckAuth" class="btn btn-primary">Проверить доступ</button>
+        <button type="button" id="btnForgetToken" class="btn btn-ghost">Забыть токен</button>
+      </div>
+
+      <div style="margin-top:10px;display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px">
+        <label class="online-toggle">
+          <input type="checkbox" id="chkRememberToken" checked />
+          <span>Запомнить токен в этом браузере (localStorage)</span>
+        </label>
+        <span class="card-subtitle" id="repoTargetLabel">Репозиторий: <strong>Steam-G/aogu-exam-dashboard</strong> (ветка <strong>main</strong>)</span>
+      </div>
+
+      <details class="admin-details">
+        <summary>Как создать безопасный токен (Fine-grained PAT) за 1 минуту</summary>
+        <ol>
+          <li>Откройте <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener" style="color:var(--primary)">GitHub → New fine-grained personal access token</a>.</li>
+          <li>Задайте имя (например, <code>aogu-exam-upload</code>) и срок действия (например, 90 дней или 1 год).</li>
+          <li>В разделе <strong>Repository access</strong> выберите <strong>Only select repositories</strong> → укажите <code>aogu-exam-dashboard</code>.</li>
+          <li>В разделе <strong>Permissions → Repository permissions</strong> откройте <strong>Contents</strong> и выберите <strong>Read and write</strong> (остальные права оставьте <em>No access</em>).</li>
+          <li>Нажмите <strong>Generate token</strong>, скопируйте токен и вставьте в поле выше.</li>
+        </ol>
+      </details>
+
+      <details class="admin-details">
+        <summary>Настройки репозитория (по умолчанию уже заполнены)</summary>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-top:10px">
+          <div class="admin-field">
+            <label for="ghOwner">Владелец (Owner)</label>
+            <input type="text" id="ghOwner" value="Steam-G" />
+          </div>
+          <div class="admin-field">
+            <label for="ghRepo">Репозиторий (Repo)</label>
+            <input type="text" id="ghRepo" value="aogu-exam-dashboard" />
+          </div>
+          <div class="admin-field">
+            <label for="ghBranch">Ветка (Branch)</label>
+            <input type="text" id="ghBranch" value="main" />
+          </div>
+          <div class="admin-field">
+            <label for="ghPath">Путь к файлу данных</label>
+            <input type="text" id="ghPath" value="data/baseline-data.js" />
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- 2. Upload & Publish Card -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">2. Загрузка и публикация новой выгрузки Excel</h2>
+          <div class="card-subtitle">Дата и время выгрузки автоматически считываются из названия файла (например, <code>export-raspisanie_po_ekzamenam-2026-12-10-09-28-20.xlsx</code>)</div>
+        </div>
+      </div>
+
+      <label class="admin-dropzone" id="adminDropzone" for="adminExcelInput">
+        <div class="admin-dropzone-ico">📊</div>
+        <div class="admin-dropzone-title">Перетащите файл выгрузки .xlsx сюда или нажмите для выбора</div>
+        <div class="admin-dropzone-sub">Файл будет проверен локально в браузере перед публикацией — вы увидите предпросмотр и количество конфликтов</div>
+        <input type="file" id="adminExcelInput" accept=".xlsx,.xls,.csv" hidden />
+      </label>
+
+      <div id="previewBox" class="admin-preview-box" hidden>
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;flex-wrap:wrap">
+          <div>
+            <div style="font-weight:800;font-size:14.5px" id="prevFileName">—</div>
+            <div class="card-subtitle" id="prevMonthsSummary">—</div>
+          </div>
+          <span id="prevDateOriginBadge" class="pill pill-ok">Дата из имени файла</span>
+        </div>
+
+        <div class="admin-kpi-strip" id="prevKpiStrip"></div>
+
+        <div style="display:grid;grid-template-columns:260px 1fr;gap:10px;align-items:end">
+          <div class="admin-field">
+            <label for="prevExportDateInput">Дата и время выгрузки (на главной)</label>
+            <input type="text" id="prevExportDateInput" placeholder="10.12.2026 09:28" />
+          </div>
+          <div class="admin-field">
+            <label for="prevCommitMsgInput">Комментарий в истории публикаций</label>
+            <input type="text" id="prevCommitMsgInput" />
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button type="button" id="btnPublishNow" class="btn btn-primary">🚀 Опубликовать для всех пользователей</button>
+            <button type="button" id="btnDownloadJs" class="btn btn-secondary">⬇ Скачать baseline-data.js</button>
+          </div>
+          <button type="button" id="btnCancelPreview" class="btn btn-ghost">Отменить выбор</button>
+        </div>
+      </div>
+
+      <div id="publishStatusBanner" class="admin-status-banner" style="margin-top:12px" hidden></div>
+    </section>
+
+    <!-- 3. History & Rollback Card -->
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">3. История публикаций и откат к прошлым версиям</h2>
+          <div class="card-subtitle">Список обновлений файла <code>data/baseline-data.js</code> в репозитории GitHub</div>
+        </div>
+        <button type="button" id="btnRefreshHistory" class="btn btn-secondary btn-sm">↻ Обновить историю</button>
+      </div>
+
+      <div id="historyContainer">
+        <div class="empty-state">Загрузка истории публикаций...</div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Commit Preview Modal -->
+  <div id="historyModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="histModalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="histModalTitle">Срез публикации</h3>
+          <div id="histModalSub" class="modal-subtitle"></div>
+        </div>
+        <button type="button" id="histModalClose" class="btn btn-icon" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-body" id="histModalBody"></div>
+      <div class="modal-footer" id="histModalFooter"></div>
+    </div>
+  </div>
+
+  <script src="./vendor/xlsx.full.min.js"></script>
+  <script src="./js/engine.js"></script>
+  <script src="./js/admin.js"></script>
+</body>
+</html>

@@ -7,12 +7,14 @@
   const state = {
     meta: null,
     rawEvents: [],
+    allMonths: [],
+    selectedMonth: "", // "YYYY-MM" or "__ALL__"
     isCustomFile: false,
     includeOnlineProctor: false,
     analysis: null,
     filteredEvents: [],
 
-    activeTab: "overview",
+    activeTab: "calendar",
     overviewIssueTab: "proctorConflicts",
 
     // Calendar state
@@ -277,10 +279,83 @@
     }
   });
 
-  // ---------- Data Loading & Analysis ----------
+  // ---------- Data Loading & Global Period Analysis ----------
+  function pickDefaultMonth(months) {
+    if (!months || !months.length) return "__ALL__";
+    // Prefer December (month === 12), latest year if multiple
+    const decembers = months.filter((m) => m.month === 12);
+    if (decembers.length) return decembers[decembers.length - 1].key;
+    // Otherwise pick the busiest month in the uploaded file
+    const busiest = [...months].sort((a, b) => b.count - a.count)[0];
+    return busiest ? busiest.key : "__ALL__";
+  }
+
+  function getPeriodEvents() {
+    if (!state.selectedMonth || state.selectedMonth === "__ALL__") {
+      return state.rawEvents;
+    }
+    return state.rawEvents.filter((e) => e.monthKey === state.selectedMonth);
+  }
+
+  function getPeriodLabel() {
+    if (!state.selectedMonth || state.selectedMonth === "__ALL__") return "Все месяцы";
+    const found = state.allMonths.find((m) => m.key === state.selectedMonth);
+    return found ? found.label : state.selectedMonth;
+  }
+
+  function setPeriod(monthKey) {
+    state.selectedMonth = monthKey || "__ALL__";
+    state.regPage = 1;
+    state.roomsBuildingFilter = "";
+
+    runAnalysis();
+    populateFilterOptions();
+
+    // Clear any active filters whose values are no longer present in the new period
+    const f = state.analysis.facets;
+    if (state.filters.department && !f.departments.includes(state.filters.department)) state.filters.department = "";
+    if (state.filters.discipline && !f.disciplines.includes(state.filters.discipline)) state.filters.discipline = "";
+    if (state.filters.examiner && !f.examiners.includes(state.filters.examiner)) state.filters.examiner = "";
+    if (state.filters.proctor && state.filters.proctor !== "__NONE__" && !f.proctors.includes(state.filters.proctor)) state.filters.proctor = "";
+    if (state.filters.program && !f.programs.includes(state.filters.program)) state.filters.program = "";
+    if (state.filters.building && !f.buildings.includes(state.filters.building)) state.filters.building = "";
+    if (state.filters.room && !f.rooms.includes(state.filters.room)) state.filters.room = "";
+    if (state.filters.course && !f.courses.includes(state.filters.course)) state.filters.course = "";
+    if (state.filters.language && !f.languages.includes(state.filters.language)) state.filters.language = "";
+
+    syncFilterControls();
+    syncCalendarAndRoomsToPeriod();
+    recomputeFiltered(true);
+    renderAll();
+  }
+
+  function syncCalendarAndRoomsToPeriod() {
+    const months = state.analysis.facets.months;
+    if (state.selectedMonth && state.selectedMonth !== "__ALL__") {
+      const mObj = state.allMonths.find((m) => m.key === state.selectedMonth);
+      if (mObj) {
+        state.calYear = mObj.year;
+        state.calMonth = mObj.month;
+      }
+      const firstEv = state.analysis.events[0];
+      state.calSelectedDate = firstEv ? firstEv.dateIso : "";
+    } else if (months.length) {
+      const target = months.find((m) => m.month === 12) || [...months].sort((a, b) => b.count - a.count)[0];
+      state.calYear = target.year;
+      state.calMonth = target.month;
+      const firstInMonth = state.analysis.events.find((e) => e.monthKey === target.key);
+      state.calSelectedDate = firstInMonth ? firstInMonth.dateIso : state.analysis.facets.dates[0] || "";
+    } else {
+      state.calSelectedDate = "";
+    }
+    state.roomsSelectedDate = state.calSelectedDate || state.analysis.facets.dates[0] || "";
+  }
+
   function loadDataset(parsed, isCustom) {
     state.meta = parsed.meta;
     state.rawEvents = parsed.events;
+    state.allMonths = E.extractAvailableMonths(state.rawEvents);
+    state.selectedMonth = pickDefaultMonth(state.allMonths);
     state.isCustomFile = Boolean(isCustom);
     document.getElementById("btnResetBaseline").hidden = !state.isCustomFile;
 
@@ -292,28 +367,13 @@
     runAnalysis();
     populateFilterOptions();
     syncFilterControls();
-
-    // Pick initial calendar month (month with the most events)
-    const months = state.analysis.facets.months;
-    if (months.length) {
-      const busiest = [...months].sort((a, b) => b.count - a.count)[0];
-      state.calYear = busiest.year;
-      state.calMonth = busiest.month;
-      const firstInMonth = state.analysis.events.find((e) => e.monthKey === busiest.key);
-      state.calSelectedDate = firstInMonth ? firstInMonth.dateIso : state.analysis.facets.dates[0] || "";
-    } else {
-      state.calSelectedDate = "";
-    }
-
-    // Pick initial rooms date (first date in busiest month)
-    state.roomsSelectedDate = state.calSelectedDate || state.analysis.facets.dates[0] || "";
-
+    syncCalendarAndRoomsToPeriod();
     recomputeFiltered(false);
     renderAll();
   }
 
   function runAnalysis() {
-    state.analysis = E.analyzeSchedule(state.rawEvents, {
+    state.analysis = E.analyzeSchedule(getPeriodEvents(), {
       includeOnlineProctor: state.includeOnlineProctor
     });
   }
@@ -383,12 +443,80 @@
     Object.values(combos).forEach((c) => c.syncValue());
   }
 
-  // ---------- Render: Header, Chips & Tab Badges ----------
+  // ---------- Render: Header, Period Bar, Chips & Tab Badges ----------
+  function renderPeriodBar() {
+    const pillsEl = document.getElementById("globalPeriodPills");
+    const metaEl = document.getElementById("globalPeriodMeta");
+    const k = state.analysis.kpis;
+
+    // Order months so December (or active default) is easily visible in chronological order, plus "Все месяцы" at the end
+    let html = state.allMonths
+      .map((m) => {
+        const isAct = state.selectedMonth === m.key;
+        return `
+          <button type="button" class="period-pill ${isAct ? "active" : ""}" data-global-period="${esc(m.key)}">
+            <span>${esc(m.label)}</span>
+            <span class="period-cnt">${m.count}</span>
+          </button>
+        `;
+      })
+      .join("");
+
+    if (state.allMonths.length > 1) {
+      const allAct = state.selectedMonth === "__ALL__";
+      html += `
+        <button type="button" class="period-pill ${allAct ? "active" : ""}" data-global-period="__ALL__">
+          <span>Все месяцы</span>
+          <span class="period-cnt">${state.rawEvents.length}</span>
+        </button>
+      `;
+    }
+
+    pillsEl.innerHTML = html;
+
+    pillsEl.querySelectorAll("[data-global-period]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.dataset.globalPeriod !== state.selectedMonth) {
+          setPeriod(btn.dataset.globalPeriod);
+        }
+      });
+    });
+
+    metaEl.innerHTML = `
+      <span>Активный срез: <strong>${esc(getPeriodLabel())}</strong></span>
+      <span class="pill ${k.criticalGroupsCount > 0 ? "pill-critical" : "pill-ok"}">${k.criticalGroupsCount > 0 ? `Конфликтов: ${k.criticalGroupsCount}` : "Конфликтов нет"}</span>
+      <span class="pill ${k.missingProctorCount > 0 ? "pill-error" : "pill-ok"}">Без проктора: ${k.missingProctorCount}</span>
+    `;
+  }
+
   function renderHeaderAndBadges() {
     const k = state.analysis.kpis;
     const sub = document.getElementById("datasetSubtitle");
-    sub.textContent = `${state.meta.sourceName} • ${k.totalEvents} событий • ${k.totalStudents.toLocaleString("ru-RU")} студенто-экзаменов`;
+    sub.textContent = `${state.meta.sourceName} • ${getPeriodLabel()}: ${k.totalEvents} событий • ${k.totalStudents.toLocaleString("ru-RU")} студенто-экзаменов`;
     sub.title = state.meta.title || "";
+
+    const badge = document.getElementById("exportDateBadge");
+    if (badge) {
+      if (state.meta.exportDateDisplay) {
+        badge.hidden = false;
+        badge.classList.toggle("is-local", state.isCustomFile);
+        badge.textContent = state.isCustomFile
+          ? `🕒 Локальный файл: ${state.meta.exportDateDisplay}`
+          : `🕒 Выгрузка: ${state.meta.exportDateDisplay}`;
+        badge.title = state.isCustomFile
+          ? `Временный локальный предпросмотр файла «${state.meta.sourceName}» (виден только вам)`
+          : `Дата и время выгрузки из файла «${state.meta.sourceName}»`;
+      } else if (state.isCustomFile) {
+        badge.hidden = false;
+        badge.classList.add("is-local");
+        badge.textContent = "🕒 Локальный предпросмотр";
+        badge.title = `Временный просмотр файла «${state.meta.sourceName}»`;
+      } else {
+        badge.hidden = true;
+      }
+    }
+
+    renderPeriodBar();
 
     document.getElementById("onlineNoProctorBadge").textContent = k.onlineMissingProctorCount;
 
@@ -506,7 +634,7 @@
     // Issue tabs counts
     const issueTabDefs = [
       { id: "proctorConflicts", label: "Конфликты прокторов", count: g.proctorConflicts.length, sev: "critical" },
-      { id: "roleConflicts", label: "Конфликт ролей", count: g.roleConflicts.length, sev: "critical" },
+      { id: "selfProctoring", label: "Самопрокторинг", count: g.selfProctoring.length, sev: "critical" },
       { id: "roomConflicts", label: "Конфликты аудиторий", count: g.roomConflicts.length, sev: "critical" },
       { id: "roomProctorMismatches", label: "Несоглас. совмещения", count: g.roomProctorMismatches.length, sev: "warning" },
       { id: "missingProctor", label: "Без проктора", count: g.missingProctor.length, sev: "error" },
@@ -530,7 +658,7 @@
         <div class="kpi-card ${k.criticalGroupsCount > 0 ? "kpi-danger" : "kpi-ok"} clickable" data-kpi-status="critical">
           <div class="kpi-label">Критические конфликты</div>
           <div class="kpi-value">${k.criticalGroupsCount}</div>
-          <div class="kpi-meta">Прокт: ${k.proctorConflictCount} • Роли: ${k.roleConflictCount} • Ауд: ${k.roomConflictCount}</div>
+          <div class="kpi-meta">Прокт: ${k.proctorConflictCount} • Самопр: ${k.selfProctoringCount} • Ауд: ${k.roomConflictCount}</div>
         </div>
 
         <div class="kpi-card ${k.missingProctorCount > 0 ? "kpi-warn" : "kpi-ok"} clickable" data-kpi-status="missing_proctor">
@@ -624,8 +752,8 @@
       <div class="card">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Журнал выявленных проблем и конфликтов (по всей выгрузке)</h3>
-            <div class="card-subtitle">Автоматическая сверка прокторов, совмещения ролей, пересечений аудиторий и заполненности полей</div>
+            <h3 class="card-title">Журнал выявленных проблем и конфликтов (${esc(getPeriodLabel())})</h3>
+            <div class="card-subtitle">Автоматическая сверка прокторов (2+ ауд.), самопрокторинга, пересечений аудиторий и заполненности полей</div>
           </div>
           <button type="button" class="btn btn-warn btn-sm" id="btnOverviewExportErrors">📋 Скачать отчет (.xlsx)</button>
         </div>
@@ -708,16 +836,18 @@
       `).join("")}</div>`;
     }
 
-    if (tabId === "roleConflicts") {
-      if (!g.roleConflicts.length) return `<div class="empty-state"><div class="empty-state-ico">✅</div>Конфликтов ролей (одновременно экзаменатор и проктор) не обнаружено.</div>`;
-      return `<div class="issue-list">${g.roleConflicts.map((c) => `
+    if (tabId === "selfProctoring") {
+      if (!g.selfProctoring.length) return `<div class="empty-state"><div class="empty-state-ico">✅</div>Случаев самопрокторинга (преподаватель назначен проктором на свой же экзамен) не обнаружено.</div>`;
+      return `<div class="issue-list">${g.selfProctoring.map((c) => {
+        const ev = c.event;
+        return `
         <div class="issue-card">
           <div class="issue-card-top">
             <div class="issue-card-title">
               <span class="pill pill-critical">${esc(c.id)}</span>
               <span>${esc(c.person)}</span>
               <span class="pill pill-muted">${esc(c.dateDisplay)} • ${esc(c.time)}</span>
-              <span class="pill pill-critical">Экзаменатор + Проктор одновременно</span>
+              <span class="pill pill-critical">Прокторинг собственного экзамена</span>
             </div>
             <div class="issue-card-actions">
               <button type="button" class="btn btn-secondary btn-sm" data-open-date="${esc(c.dateIso)}">📅 Открыть день</button>
@@ -725,16 +855,13 @@
           </div>
           <div class="issue-events-grid">
             <div class="issue-ev-mini">
-              <strong>🎓 Как Экзаменатор (${c.examinerEvents.length} пот.)</strong>
-              ${c.examinerEvents.map((ev) => `<div>• ${esc(ev.discipline)} — ${esc(ev.stream)} (${esc(ev.roomShort)}, ${ev.students} ст.)</div>`).join("")}
-            </div>
-            <div class="issue-ev-mini">
-              <strong>🛡 Как Проктор (${c.proctorEvents.length} пот.)</strong>
-              ${c.proctorEvents.map((ev) => `<div>• ${esc(ev.discipline)} — ${esc(ev.stream)} (${esc(ev.roomShort)}, ${ev.students} ст.)</div>`).join("")}
+              <strong>🏛 ${esc(ev.room || "—")}</strong>
+              <div>${esc(ev.discipline)} (${esc(ev.stream)})</div>
+              <div class="issue-ev-meta"><span>Экзаменатор и Проктор: ${esc(c.person)}</span><span>Студ.: ${ev.students}</span></div>
             </div>
           </div>
-        </div>
-      `).join("")}</div>`;
+        </div>`;
+      }).join("")}</div>`;
     }
 
     if (tabId === "roomConflicts") {
@@ -1451,7 +1578,7 @@
       <div class="card" style="margin-top:16px">
         <div class="card-header">
           <div>
-            <h3 class="card-title">Топ самых загруженных аудиторий (по всей выгрузке)</h3>
+            <h3 class="card-title">Топ самых загруженных аудиторий (${esc(getPeriodLabel())})</h3>
             <div class="card-subtitle">Максимальная разовая посадка и число занятых слотов</div>
           </div>
         </div>
@@ -1521,9 +1648,9 @@
       if (mode === "name") return a.name.localeCompare(b.name, "ru");
       if (mode === "slots") return (b.slotsCount || b.totalSlots) - (a.slotsCount || a.totalSlots);
       if (mode === "students") return (b.studentsTotal || 0) - (a.studentsTotal || 0);
-      // conflicts
-      const ca = a.totalConflicts !== undefined ? a.totalConflicts : a.sameSlotConflicts !== undefined ? a.sameSlotConflicts : a.roleConflicts || 0;
-      const cb = b.totalConflicts !== undefined ? b.totalConflicts : b.sameSlotConflicts !== undefined ? b.sameSlotConflicts : b.roleConflicts || 0;
+    // conflicts
+      const ca = a.totalConflicts !== undefined ? a.totalConflicts : a.selfProctoringCount || 0;
+      const cb = b.totalConflicts !== undefined ? b.totalConflicts : b.selfProctoringCount || 0;
       return cb - ca || (b.slotsCount || b.totalSlots) - (a.slotsCount || a.totalSlots);
     };
 
@@ -1557,7 +1684,7 @@
                 <td>${s.daysCount} дн. <span style="font-size:11px;color:var(--text-muted)">(${s.days.map((d) => d.slice(8, 10) + "." + d.slice(5, 7)).join(", ")})</span></td>
                 <td>
                   ${s.proctorConflicts ? `<span class="pill pill-critical">2+ ауд.: ${s.proctorConflicts}</span> ` : ""}
-                  ${s.roleConflicts ? `<span class="pill pill-critical">Роль: ${s.roleConflicts}</span>` : ""}
+                  ${s.selfProctoringCount ? `<span class="pill pill-critical">Самопрокт.: ${s.selfProctoringCount}</span>` : ""}
                   ${!s.totalConflicts ? `<span class="pill pill-ok">Норма</span>` : ""}
                 </td>
                 <td style="text-align:right">
@@ -1586,7 +1713,7 @@
           </thead>
           <tbody>
             ${sorted.length ? sorted.map((s) => `
-              <tr class="${s.roleConflicts ? "row-critical" : ""}">
+              <tr class="${s.selfProctoringCount ? "row-critical" : ""}">
                 <td><strong>${esc(s.name)}</strong><div style="font-size:11px;color:var(--text-muted)">${esc(s.disciplines.join("; "))}</div></td>
                 <td>
                   <span class="workload-bar"><span style="width:${Math.round((s.slotsCount / maxSlots) * 100)}%"></span></span>
@@ -1596,9 +1723,9 @@
                 <td>${s.studentsTotal.toLocaleString("ru-RU")}</td>
                 <td>${s.daysCount} дн.</td>
                 <td>
-                  ${s.roleConflicts ? `<span class="pill pill-critical">Конфликт ролей: ${s.roleConflicts}</span> ` : ""}
+                  ${s.selfProctoringCount ? `<span class="pill pill-critical">Самопрокт.: ${s.selfProctoringCount}</span> ` : ""}
                   ${s.missingProctorEvents ? `<span class="pill pill-error">Без проктора: ${s.missingProctorEvents}</span>` : ""}
-                  ${!s.roleConflicts && !s.missingProctorEvents ? `<span class="pill pill-ok">Норма</span>` : ""}
+                  ${!s.selfProctoringCount && !s.missingProctorEvents ? `<span class="pill pill-ok">Норма</span>` : ""}
                 </td>
                 <td style="text-align:right">
                   <button type="button" class="btn btn-secondary btn-sm" data-staff-cal="examiner" data-staff-name="${esc(s.name)}">📅 В календарь →</button>
@@ -1618,18 +1745,18 @@
               <th>Слотов как экзаменатор</th>
               <th>Слотов как проктор</th>
               <th>Всего уник. слотов</th>
-              <th>Пересечение в один слот</th>
+              <th>Самопрокторинг</th>
               <th style="text-align:right">Действия</th>
             </tr>
           </thead>
           <tbody>
             ${sorted.length ? sorted.map((s) => `
-              <tr class="${s.sameSlotConflicts ? "row-critical" : ""}">
+              <tr class="${s.selfProctoringCount ? "row-critical" : ""}">
                 <td><strong>${esc(s.name)}</strong></td>
                 <td>${s.asExaminerSlots} сл. (${s.asExaminerEvents} пот.)</td>
                 <td>${s.asProctorSlots} сл. (${s.asProctorEvents} пот.)</td>
                 <td><strong>${s.totalSlots}</strong></td>
-                <td>${s.sameSlotConflicts ? `<span class="pill pill-critical">КОНФЛИКТ: ${s.sameSlotConflicts} сл.</span>` : `<span class="pill pill-ok">Без пересечений</span>`}</td>
+                <td>${s.selfProctoringCount ? `<span class="pill pill-critical">КОНФЛИКТ: ${s.selfProctoringCount}</span>` : `<span class="pill pill-ok">Норма</span>`}</td>
                 <td style="text-align:right;white-space:nowrap">
                   <button type="button" class="btn btn-ghost btn-sm" data-staff-cal="examiner" data-staff-name="${esc(s.name)}">Как экзам.</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-staff-cal="proctor" data-staff-name="${esc(s.name)}">Как проктор</button>
@@ -1925,8 +2052,16 @@
         if (!parsed.events.length) {
           throw new Error("В файле не найдено ни одной строки с экзаменами.");
         }
+        // Fallback to file.lastModified if filename did not contain an export date
+        if (!parsed.meta.exportDateDisplay && file.lastModified) {
+          const dt = new Date(file.lastModified);
+          const p2 = (n) => (n < 10 ? "0" + n : String(n));
+          parsed.meta.exportDateDisplay = `${p2(dt.getDate())}.${p2(dt.getMonth() + 1)}.${dt.getFullYear()} ${p2(dt.getHours())}:${p2(dt.getMinutes())}`;
+          parsed.meta.exportDateIso = dt.toISOString();
+          parsed.meta.exportDateSource = "lastModified";
+        }
         loadDataset(parsed, true);
-        showToast(`Загружен файл «${file.name}»: ${parsed.events.length} экзаменов.`, "ok");
+        showToast(`Загружен локальный файл «${file.name}»: ${parsed.events.length} экзаменов.`, "ok");
       } catch (err) {
         console.error(err);
         showToast(`Ошибка чтения файла: ${err.message}`, "danger");
@@ -1940,10 +2075,11 @@
       showToast("Библиотека SheetJS не найдена.", "danger");
       return;
     }
-    const wb = E.buildErrorReportWorkbook(state.analysis, state.meta, window.XLSX);
-    const stamp = new Date().toISOString().slice(0, 10);
-    window.XLSX.writeFile(wb, `Отчет_ошибок_расписания_АУНГ_${stamp}.xlsx`);
-    showToast("Отчет об ошибках (.xlsx) сформирован и скачан.", "ok");
+    const reportMeta = Object.assign({}, state.meta, { periodLabel: getPeriodLabel() });
+    const wb = E.buildErrorReportWorkbook(state.analysis, reportMeta, window.XLSX);
+    const periodSlug = state.selectedMonth === "__ALL__" ? "все_месяцы" : state.selectedMonth;
+    window.XLSX.writeFile(wb, `Отчет_ошибок_расписания_АУНГ_${periodSlug}.xlsx`);
+    showToast(`Отчет об ошибках (${getPeriodLabel()}) сформирован и скачан.`, "ok");
   }
 
   function exportFilteredTable() {
@@ -1952,9 +2088,9 @@
       return;
     }
     const wb = E.buildFilteredTableWorkbook(state.filteredEvents, state.meta, window.XLSX);
-    const stamp = new Date().toISOString().slice(0, 10);
-    window.XLSX.writeFile(wb, `Реестр_экзаменов_АУНГ_${stamp}.xlsx`);
-    showToast(`Экспортировано ${state.filteredEvents.length} записей в Excel.`, "ok");
+    const periodSlug = state.selectedMonth === "__ALL__" ? "все_месяцы" : state.selectedMonth;
+    window.XLSX.writeFile(wb, `Реестр_экзаменов_АУНГ_${periodSlug}.xlsx`);
+    showToast(`Экспортировано ${state.filteredEvents.length} записей (${getPeriodLabel()}) в Excel.`, "ok");
   }
 
   // ---------- Theme ----------
@@ -1996,8 +2132,7 @@
     });
 
     document.getElementById("btnResetBaseline").addEventListener("click", () => {
-      loadDataset(E.parseBaseline(window.EXAM_BASELINE_DATA), false);
-      showToast("Загружена встроенная выгрузка (219 событий).", "ok");
+      loadPublishedDataset(true);
     });
 
     document.getElementById("btnExportErrors").addEventListener("click", exportErrorReport);
@@ -2081,8 +2216,32 @@
       if (e.key === "Escape") closeModal();
     });
 
-    // Load baseline dataset
-    loadDataset(E.parseBaseline(window.EXAM_BASELINE_DATA), false);
+    // Load published dataset (cache-busted over HTTP/HTTPS, synchronous fallback on file://)
+    loadPublishedDataset(false);
+  }
+
+  function loadPublishedDataset(notify) {
+    const fallback = () => {
+      loadDataset(E.parseBaseline(window.EXAM_BASELINE_DATA), false);
+      if (notify) showToast("Открыта опубликованная выгрузка.", "ok");
+    };
+
+    if (window.location.protocol === "http:" || window.location.protocol === "https:") {
+      fetch(`./data/baseline-data.js?v=${Date.now()}`, { cache: "no-store" })
+        .then((res) => {
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.text();
+        })
+        .then((txt) => {
+          const freshObj = E.deserializeBaselineJs(txt);
+          window.EXAM_BASELINE_DATA = freshObj;
+          loadDataset(E.parseBaseline(freshObj), false);
+          if (notify) showToast("Загружена актуальная опубликованная выгрузка.", "ok");
+        })
+        .catch(() => fallback());
+    } else {
+      fallback();
+    }
   }
 
   document.addEventListener("DOMContentLoaded", init);
