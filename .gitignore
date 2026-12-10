@@ -1,0 +1,8 @@
+# OS / Editor artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+*.tmp
+
+# Local Obsidian vault note (kept only in local knowledge base)
+Дашборд расписания экзаменов АУНГ.md

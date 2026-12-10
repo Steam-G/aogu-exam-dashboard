@@ -1,0 +1,1266 @@
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) {
+    module.exports = factory();
+  } else {
+    root.ExamEngine = factory();
+  }
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  const ALLOWED_FORMATS = ["Письменный", "Тестирование"];
+  const MONTH_NAMES_RU = [
+    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь"
+  ];
+  const MONTH_NAMES_GEN_RU = [
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря"
+  ];
+  const MONTH_SHORT_RU = [
+    "Янв", "Фев", "Мар", "Апр", "Май", "Июн",
+    "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек"
+  ];
+
+  function cleanText(val) {
+    if (val === null || val === undefined) return "";
+    return String(val)
+      .replace(/[\r\n\t]+/g, " ")
+      .replace(/\u00A0/g, " ")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+  }
+
+  function normKey(val) {
+    return cleanText(val).toLowerCase();
+  }
+
+  function pad2(n) {
+    return n < 10 ? "0" + n : String(n);
+  }
+
+  function parseDateValue(val) {
+    if (val === null || val === undefined || val === "") return null;
+
+    if (val instanceof Date && !isNaN(val.getTime())) {
+      const y = val.getFullYear();
+      const m = val.getMonth() + 1;
+      const d = val.getDate();
+      return {
+        iso: `${y}-${pad2(m)}-${pad2(d)}`,
+        display: `${pad2(d)}.${pad2(m)}.${y}`,
+        year: y,
+        month: m,
+        day: d,
+        monthKey: `${y}-${pad2(m)}`
+      };
+    }
+
+    if (typeof val === "number" && val > 20000 && val < 80000) {
+      const utcMs = Date.UTC(1899, 11, 30) + Math.floor(val) * 86400000;
+      const dt = new Date(utcMs);
+      const y = dt.getUTCFullYear();
+      const m = dt.getUTCMonth() + 1;
+      const d = dt.getUTCDate();
+      return {
+        iso: `${y}-${pad2(m)}-${pad2(d)}`,
+        display: `${pad2(d)}.${pad2(m)}.${y}`,
+        year: y,
+        month: m,
+        day: d,
+        monthKey: `${y}-${pad2(m)}`
+      };
+    }
+
+    const s = cleanText(val);
+    if (!s) return null;
+
+    let m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/);
+    if (m) {
+      const d = parseInt(m[1], 10);
+      const mo = parseInt(m[2], 10);
+      const y = parseInt(m[3], 10);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        return {
+          iso: `${y}-${pad2(mo)}-${pad2(d)}`,
+          display: `${pad2(d)}.${pad2(mo)}.${y}`,
+          year: y,
+          month: mo,
+          day: d,
+          monthKey: `${y}-${pad2(mo)}`
+        };
+      }
+    }
+
+    m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+    if (m) {
+      const y = parseInt(m[1], 10);
+      const mo = parseInt(m[2], 10);
+      const d = parseInt(m[3], 10);
+      if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+        return {
+          iso: `${y}-${pad2(mo)}-${pad2(d)}`,
+          display: `${pad2(d)}.${pad2(mo)}.${y}`,
+          year: y,
+          month: mo,
+          day: d,
+          monthKey: `${y}-${pad2(mo)}`
+        };
+      }
+    }
+
+    return null;
+  }
+
+  function parseTimeValue(val) {
+    if (val === null || val === undefined || val === "") return "";
+
+    if (val instanceof Date && !isNaN(val.getTime())) {
+      return `${pad2(val.getHours())}:${pad2(val.getMinutes())}`;
+    }
+
+    if (typeof val === "number") {
+      const frac = val % 1;
+      const totalMinutes = Math.round(frac * 24 * 60);
+      const hh = Math.floor(totalMinutes / 60) % 24;
+      const mm = totalMinutes % 60;
+      return `${pad2(hh)}:${pad2(mm)}`;
+    }
+
+    const s = cleanText(val);
+    const m = s.match(/^(\d{1,2})[:.](\d{2})(?::\d{2})?$/);
+    if (m) {
+      return `${pad2(parseInt(m[1], 10))}:${pad2(parseInt(m[2], 10))}`;
+    }
+    return s;
+  }
+
+  function parsePrograms(val) {
+    const s = cleanText(val);
+    if (!s) return [];
+    // Split on ", " followed by an uppercase Cyrillic/Kazakh/Latin letter, preserving internal commas
+    return s
+      .split(/,\s+(?=[А-ЯЁӘІҢҒҮҰҚӨҺA-Z])/)
+      .map(cleanText)
+      .filter(Boolean);
+  }
+
+  function parseCourses(val) {
+    const s = cleanText(val);
+    if (!s) return [];
+    const tokens = s
+      .split(/[,;/\s]+/)
+      .map(cleanText)
+      .filter(Boolean);
+    const uniq = Array.from(new Set(tokens));
+    uniq.sort((a, b) => (parseInt(a, 10) || 99) - (parseInt(b, 10) || 99));
+    return uniq;
+  }
+
+  function parseProctors(val) {
+    const s = cleanText(val);
+    if (!s) return [];
+    return s
+      .split(/[,;]+/)
+      .map(cleanText)
+      .filter(Boolean);
+  }
+
+  function parseRoom(val) {
+    const room = cleanText(val);
+    if (!room) {
+      return {
+        room: "",
+        building: "Не указана",
+        roomShort: "Не указана",
+        isOnline: false
+      };
+    }
+    if (/^онлайн$/i.test(room)) {
+      return {
+        room: "Онлайн",
+        building: "Онлайн",
+        roomShort: "Онлайн",
+        isOnline: true
+      };
+    }
+    const idx = room.indexOf(",");
+    if (idx > 0) {
+      return {
+        room,
+        building: cleanText(room.slice(0, idx)),
+        roomShort: cleanText(room.slice(idx + 1)),
+        isOnline: false
+      };
+    }
+    return {
+      room,
+      building: "Прочие аудитории",
+      roomShort: room,
+      isOnline: false
+    };
+  }
+
+  function parseFormat(val) {
+    const raw = cleanText(val);
+    if (!raw) {
+      return {
+        raw: "",
+        canonical: "Не заполнено",
+        status: "empty"
+      };
+    }
+    const low = raw.toLowerCase();
+    if (low === "письменный" || low === "письменно" || low === "письменная") {
+      return { raw, canonical: "Письменный", status: "valid" };
+    }
+    if (low === "тестирование" || low === "тест" || low === "компьютерное тестирование") {
+      return { raw, canonical: "Тестирование", status: "valid" };
+    }
+    return {
+      raw,
+      canonical: raw,
+      status: "invalid"
+    };
+  }
+
+  function parseStudentsCount(val) {
+    if (typeof val === "number" && !isNaN(val)) return Math.max(0, Math.round(val));
+    const s = cleanText(val).replace(/[^\d]/g, "");
+    return s ? parseInt(s, 10) : 0;
+  }
+
+  function mapHeaderIndices(headerRow) {
+    const idx = {
+      module: -1,
+      discipline: -1,
+      department: -1,
+      examiner: -1,
+      proctor: -1,
+      language: -1,
+      stream: -1,
+      course: -1,
+      program: -1,
+      format: -1,
+      date: -1,
+      time: -1,
+      room: -1,
+      students: -1
+    };
+
+    headerRow.forEach((cell, i) => {
+      const h = normKey(cell);
+      if (!h) return;
+      if (idx.module === -1 && h.includes("модул")) idx.module = i;
+      else if (idx.discipline === -1 && h.includes("дисциплин") && !h.includes("отдел") && !h.includes("кафедр")) idx.discipline = i;
+      else if (idx.department === -1 && (h.includes("отдел") || h.includes("кафедр") || h.includes("факультет") || h.includes("институт") || h.includes("школ"))) idx.department = i;
+      else if (idx.examiner === -1 && (h.includes("экзаменатор") || h.includes("преподават"))) idx.examiner = i;
+      else if (idx.proctor === -1 && h.includes("проктор")) idx.proctor = i;
+      else if (idx.language === -1 && h.includes("язык")) idx.language = i;
+      else if (idx.stream === -1 && (h.includes("поток") || h.includes("групп"))) idx.stream = i;
+      else if (idx.course === -1 && h.includes("курс")) idx.course = i;
+      else if (idx.program === -1 && (h.includes("программ") || h.includes("специальн") || h.includes("оп"))) idx.program = i;
+      else if (idx.format === -1 && (h.includes("форм") || h.includes("вид экзамен"))) idx.format = i;
+      else if (idx.date === -1 && h.includes("дат")) idx.date = i;
+      else if (idx.time === -1 && h.includes("врем")) idx.time = i;
+      else if (idx.room === -1 && (h.includes("аудитор") || h.includes("кабинет") || h.includes("место"))) idx.room = i;
+      else if (idx.students === -1 && (h.includes("кол-во") || h.includes("колич") || h.includes("обучающ") || h.includes("студент"))) idx.students = i;
+    });
+
+    const matchedCount = Object.values(idx).filter((v) => v !== -1).length;
+    return { idx, matchedCount };
+  }
+
+  function isFooterRow(row) {
+    const firstNonEmpty = row.map(cleanText).find(Boolean) || "";
+    if (!firstNonEmpty) return false;
+    return /^(директор|декан|менеджер|проректор|ректор|согласовано|утверждаю|исполнитель|подпись)/i.test(firstNonEmpty);
+  }
+
+  function normalizeRows(rows, headers, meta) {
+    const { idx } = mapHeaderIndices(headers);
+    const events = [];
+
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      if (!Array.isArray(row)) continue;
+      if (isFooterRow(row)) continue;
+
+      const get = (k) => (idx[k] !== -1 && idx[k] < row.length ? row[idx[k]] : "");
+
+      const discipline = cleanText(get("discipline"));
+      const dateObj = parseDateValue(get("date"));
+      const stream = cleanText(get("stream"));
+
+      // Skip empty or decorative rows
+      if (!discipline && !dateObj && !stream) continue;
+      if (!discipline && !dateObj) continue;
+
+      const moduleName = cleanText(get("module"));
+      const department = cleanText(get("department")) || "Не указан";
+      const examiner = cleanText(get("examiner"));
+      const proctorRaw = cleanText(get("proctor"));
+      const proctors = parseProctors(proctorRaw);
+      const language = cleanText(get("language")) || "Не указано";
+      const courseRaw = cleanText(get("course"));
+      const courses = parseCourses(courseRaw);
+      const programRaw = cleanText(get("program"));
+      const programs = parsePrograms(programRaw);
+      const formatInfo = parseFormat(get("format"));
+      const time = parseTimeValue(get("time")) || "—";
+      const roomInfo = parseRoom(get("room"));
+      const students = parseStudentsCount(get("students"));
+
+      const id = `ev_${r + 1}`;
+      const slotKey = `${dateObj ? dateObj.iso : "no-date"}|${time}`;
+
+      events.push({
+        id,
+        rowNumber: r + 1,
+        module: moduleName,
+        discipline,
+        department,
+        examiner,
+        proctorRaw,
+        proctors,
+        language,
+        stream,
+        courseRaw,
+        courses,
+        programRaw,
+        programs,
+        formatRaw: formatInfo.raw,
+        formatCanonical: formatInfo.canonical,
+        formatStatus: formatInfo.status,
+        dateIso: dateObj ? dateObj.iso : "",
+        dateDisplay: dateObj ? dateObj.display : cleanText(get("date")),
+        dateObj,
+        monthKey: dateObj ? dateObj.monthKey : "",
+        time,
+        slotKey,
+        room: roomInfo.room,
+        building: roomInfo.building,
+        roomShort: roomInfo.roomShort,
+        isOnline: roomInfo.isOnline,
+        students,
+        searchBlob: [
+          moduleName,
+          discipline,
+          department,
+          examiner,
+          proctorRaw,
+          language,
+          stream,
+          courseRaw,
+          programRaw,
+          formatInfo.canonical,
+          dateObj ? dateObj.display : "",
+          time,
+          roomInfo.room
+        ]
+          .join(" ")
+          .toLowerCase()
+      });
+    }
+
+    return {
+      meta: {
+        sourceName: (meta && meta.sourceName) || "Выгрузка Excel",
+        title: (meta && meta.title) || "РАСПИСАНИЕ ЭКЗАМЕНОВ",
+        importedAt: new Date().toISOString(),
+        rawRowCount: rows.length,
+        eventCount: events.length
+      },
+      events
+    };
+  }
+
+  function parseWorkbook(workbook, sourceName, XLSX) {
+    if (!workbook || !workbook.SheetNames || !workbook.SheetNames.length) {
+      throw new Error("Файл Excel не содержит листов.");
+    }
+    const sheetName = workbook.SheetNames[0];
+    const sheet = workbook.Sheets[sheetName];
+    const aoa = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: "" });
+
+    let headerRowIdx = -1;
+    let bestScore = 0;
+    const scanLimit = Math.min(aoa.length, 30);
+
+    for (let i = 0; i < scanLimit; i++) {
+      const row = aoa[i];
+      if (!Array.isArray(row)) continue;
+      const { matchedCount } = mapHeaderIndices(row);
+      if (matchedCount > bestScore && matchedCount >= 4) {
+        bestScore = matchedCount;
+        headerRowIdx = i;
+      }
+    }
+
+    if (headerRowIdx === -1) {
+      throw new Error(
+        "Не удалось найти строку заголовков таблицы (ожидаются колонки «Наименование дисциплины», «Экзаменатор», «Проктор», «Дата сдачи экзамена» и др.)."
+      );
+    }
+
+    let title = "";
+    for (let i = 0; i < headerRowIdx; i++) {
+      const joined = (aoa[i] || []).map(cleanText).filter(Boolean).join(" ");
+      if (/расписание\s+экзамен/i.test(joined)) {
+        title = joined;
+        break;
+      }
+    }
+    if (!title) {
+      title = `Расписание экзаменов (${sourceName || sheetName})`;
+    }
+
+    const headers = aoa[headerRowIdx];
+    const dataRows = aoa.slice(headerRowIdx + 1);
+    return normalizeRows(dataRows, headers, { sourceName: sourceName || sheetName, title });
+  }
+
+  function parseBaseline(baselineObj) {
+    return normalizeRows(baselineObj.rows || [], baselineObj.headers || [], {
+      sourceName: baselineObj.sourceName,
+      title: baselineObj.title
+    });
+  }
+
+  function analyzeSchedule(rawEvents, options) {
+    const opts = Object.assign({ includeOnlineProctor: false }, options || {});
+
+    // Clone base events so repeated analysis (e.g. toggling includeOnlineProctor) is pure
+    const events = rawEvents.map((ev) =>
+      Object.assign({}, ev, {
+        issues: [],
+        severity: "ok",
+        hasCritical: false,
+        hasProctorConflict: false,
+        hasRoleConflict: false,
+        hasRoomConflict: false,
+        hasMissingProctor: false,
+        hasOnlineNoProctor: false,
+        hasFormatError: false,
+        hasWarning: false,
+        hasAnyProblem: false,
+        roomSlotTotalStudents: ev.students,
+        roomSlotStreamCount: 1,
+        roomSlotStreams: [ev.stream]
+      })
+    );
+
+    const bySlotProctor = new Map();
+    const bySlotExaminer = new Map();
+    const bySlotRoom = new Map();
+
+    events.forEach((ev) => {
+      if (ev.dateIso && ev.time) {
+        // Proctors index
+        ev.proctors.forEach((p) => {
+          const k = `${ev.slotKey}|${normKey(p)}`;
+          if (!bySlotProctor.has(k)) bySlotProctor.set(k, { proctor: p, dateIso: ev.dateIso, dateDisplay: ev.dateDisplay, time: ev.time, events: [] });
+          bySlotProctor.get(k).events.push(ev);
+        });
+
+        // Examiners index
+        if (ev.examiner) {
+          const k = `${ev.slotKey}|${normKey(ev.examiner)}`;
+          if (!bySlotExaminer.has(k)) bySlotExaminer.set(k, { examiner: ev.examiner, dateIso: ev.dateIso, dateDisplay: ev.dateDisplay, time: ev.time, events: [] });
+          bySlotExaminer.get(k).events.push(ev);
+        }
+
+        // Physical rooms index
+        if (ev.room && !ev.isOnline) {
+          const k = `${ev.slotKey}|${normKey(ev.room)}`;
+          if (!bySlotRoom.has(k)) bySlotRoom.set(k, { room: ev.room, building: ev.building, roomShort: ev.roomShort, dateIso: ev.dateIso, dateDisplay: ev.dateDisplay, time: ev.time, events: [] });
+          bySlotRoom.get(k).events.push(ev);
+        }
+      }
+    });
+
+    const issueGroups = {
+      proctorConflicts: [],
+      roleConflicts: [],
+      roomConflicts: [],
+      missingProctor: [],
+      onlineNoProctor: [],
+      formatErrors: [],
+      roomProctorMismatches: []
+    };
+
+    // 1. Critical: Proctor assigned to 2+ different physical rooms at the same slot
+    let pcIdx = 0;
+    bySlotProctor.forEach((entry) => {
+      const distinctRooms = Array.from(new Set(entry.events.map((e) => e.room || "Не указана")));
+      if (distinctRooms.length >= 2) {
+        pcIdx++;
+        const groupId = `PC-${pcIdx}`;
+        const detail = `Проктор ${entry.proctor} назначен одновременно в ${distinctRooms.length} аудитории (${distinctRooms.join(" и ")})`;
+        issueGroups.proctorConflicts.push({
+          id: groupId,
+          code: "PROCTOR_DOUBLE_BOOKED",
+          severity: "critical",
+          person: entry.proctor,
+          dateIso: entry.dateIso,
+          dateDisplay: entry.dateDisplay,
+          time: entry.time,
+          rooms: distinctRooms,
+          events: entry.events,
+          detail
+        });
+        entry.events.forEach((ev) => {
+          ev.hasCritical = true;
+          ev.hasProctorConflict = true;
+          ev.issues.push({
+            code: "PROCTOR_DOUBLE_BOOKED",
+            severity: "critical",
+            label: "Конфликт проктора (2+ ауд.)",
+            detail,
+            groupId
+          });
+        });
+      }
+    });
+
+    // 2. Critical: Same person is both Examiner and Proctor at the same date & time
+    let rcIdx = 0;
+    bySlotProctor.forEach((pEntry, key) => {
+      if (bySlotExaminer.has(key)) {
+        rcIdx++;
+        const eEntry = bySlotExaminer.get(key);
+        const groupId = `RC-${rcIdx}`;
+        const examDiscs = Array.from(new Set(eEntry.events.map((e) => e.discipline)));
+        const procDiscs = Array.from(new Set(pEntry.events.map((e) => e.discipline)));
+        const procRooms = Array.from(new Set(pEntry.events.map((e) => e.room)));
+        const detail = `${pEntry.proctor} одновременно Экзаменатор (${examDiscs.join(", ")}) и Проктор (${procDiscs.join(", ")} — ${procRooms.join(", ")})`;
+
+        const involvedMap = new Map();
+        eEntry.events.forEach((e) => involvedMap.set(e.id, e));
+        pEntry.events.forEach((e) => involvedMap.set(e.id, e));
+        const involved = Array.from(involvedMap.values());
+
+        issueGroups.roleConflicts.push({
+          id: groupId,
+          code: "ROLE_CONFLICT",
+          severity: "critical",
+          person: pEntry.proctor,
+          dateIso: pEntry.dateIso,
+          dateDisplay: pEntry.dateDisplay,
+          time: pEntry.time,
+          examinerEvents: eEntry.events,
+          proctorEvents: pEntry.events,
+          events: involved,
+          detail
+        });
+
+        involved.forEach((ev) => {
+          ev.hasCritical = true;
+          ev.hasRoleConflict = true;
+          ev.issues.push({
+            code: "ROLE_CONFLICT",
+            severity: "critical",
+            label: "Конфликт ролей (экз. + проктор)",
+            detail,
+            groupId
+          });
+        });
+      }
+    });
+
+    // 3. Room slot totals, Critical room conflicts (different disciplines in same room), and Warnings (mismatched proctors in merged streams)
+    let roomConfIdx = 0;
+    let mismatchIdx = 0;
+    bySlotRoom.forEach((entry) => {
+      const totalStudents = entry.events.reduce((s, e) => s + e.students, 0);
+      const streamList = entry.events.map((e) => e.stream).filter(Boolean);
+      entry.events.forEach((ev) => {
+        ev.roomSlotTotalStudents = totalStudents;
+        ev.roomSlotStreamCount = entry.events.length;
+        ev.roomSlotStreams = streamList;
+      });
+
+      const discMap = new Map();
+      entry.events.forEach((ev) => {
+        const dk = normKey(ev.discipline);
+        if (!discMap.has(dk)) discMap.set(dk, ev.discipline);
+      });
+      const distinctDisciplines = Array.from(discMap.values());
+
+      if (distinctDisciplines.length >= 2) {
+        roomConfIdx++;
+        const groupId = `RM-${roomConfIdx}`;
+        const detail = `В аудитории «${entry.room}» одновременно стоят разные дисциплины: ${distinctDisciplines.join(" / ")} (всего ${totalStudents} студ.)`;
+        issueGroups.roomConflicts.push({
+          id: groupId,
+          code: "ROOM_DISCIPLINE_CONFLICT",
+          severity: "critical",
+          room: entry.room,
+          building: entry.building,
+          roomShort: entry.roomShort,
+          dateIso: entry.dateIso,
+          dateDisplay: entry.dateDisplay,
+          time: entry.time,
+          disciplines: distinctDisciplines,
+          totalStudents,
+          events: entry.events,
+          detail
+        });
+        entry.events.forEach((ev) => {
+          ev.hasCritical = true;
+          ev.hasRoomConflict = true;
+          ev.issues.push({
+            code: "ROOM_DISCIPLINE_CONFLICT",
+            severity: "critical",
+            label: "Конфликт аудитории (разные дисц.)",
+            detail,
+            groupId
+          });
+        });
+      } else if (entry.events.length >= 2) {
+        // Merged streams of the SAME discipline: check proctor consistency
+        const proctorSigs = new Set(entry.events.map((e) => e.proctors.map(normKey).sort().join("|")));
+        if (proctorSigs.size >= 2) {
+          mismatchIdx++;
+          const groupId = `WM-${mismatchIdx}`;
+          const proctorDesc = Array.from(
+            new Set(entry.events.map((e) => (e.proctorRaw ? e.proctorRaw : "«Не назначен»")))
+          ).join(" vs ");
+          const detail = `Объединенные потоки в «${entry.room}» (${distinctDisciplines[0]}) имеют несогласованных прокторов: ${proctorDesc}`;
+          issueGroups.roomProctorMismatches.push({
+            id: groupId,
+            code: "ROOM_PROCTOR_MISMATCH",
+            severity: "warning",
+            room: entry.room,
+            dateIso: entry.dateIso,
+            dateDisplay: entry.dateDisplay,
+            time: entry.time,
+            discipline: distinctDisciplines[0],
+            totalStudents,
+            events: entry.events,
+            detail
+          });
+          entry.events.forEach((ev) => {
+            ev.hasWarning = true;
+            ev.issues.push({
+              code: "ROOM_PROCTOR_MISMATCH",
+              severity: "warning",
+              label: "Несогласованный проктор при совмещении",
+              detail,
+              groupId
+            });
+          });
+        }
+      }
+    });
+
+    // 4. Per-event checks: Missing proctor & Format validation
+    let formatEmptyCount = 0;
+    let formatInvalidCount = 0;
+    let formatValidCount = 0;
+
+    events.forEach((ev) => {
+      if (ev.proctors.length === 0) {
+        if (ev.isOnline && !opts.includeOnlineProctor) {
+          ev.hasOnlineNoProctor = true;
+          issueGroups.onlineNoProctor.push(ev);
+        } else {
+          ev.hasMissingProctor = true;
+          issueGroups.missingProctor.push(ev);
+          ev.issues.push({
+            code: "MISSING_PROCTOR",
+            severity: "error",
+            label: ev.isOnline ? "Без проктора (Онлайн)" : "Не назначен проктор",
+            detail: `Для потока ${ev.stream || "—"} (${ev.discipline}, ${ev.room || "—"}) не указан проктор.`
+          });
+        }
+      }
+
+      if (ev.formatStatus === "valid") {
+        formatValidCount++;
+      } else {
+        ev.hasFormatError = true;
+        issueGroups.formatErrors.push(ev);
+        if (ev.formatStatus === "empty") {
+          formatEmptyCount++;
+          ev.issues.push({
+            code: "INVALID_FORMAT",
+            severity: "error",
+            label: "Не указана форма экзамена",
+            detail: "Поле «Форма проведения экзамена» пустое (должно быть «Письменный» или «Тестирование»)."
+          });
+        } else {
+          formatInvalidCount++;
+          ev.issues.push({
+            code: "INVALID_FORMAT",
+            severity: "error",
+            label: `Нестандартная форма: ${ev.formatRaw}`,
+            detail: `Значение «${ev.formatRaw}» не входит в допустимый перечень («Письменный» или «Тестирование»).`
+          });
+        }
+      }
+
+      // Compute final severity
+      if (ev.hasCritical) ev.severity = "critical";
+      else if (ev.hasMissingProctor || ev.hasFormatError) ev.severity = "error";
+      else if (ev.hasWarning) ev.severity = "warning";
+      else ev.severity = "ok";
+
+      ev.hasAnyProblem = ev.severity !== "ok";
+    });
+
+    // 5. Build Facets & Staff / Room Analytics
+    const facetsSets = {
+      departments: new Set(),
+      disciplines: new Set(),
+      examiners: new Set(),
+      proctors: new Set(),
+      programs: new Set(),
+      courses: new Set(),
+      languages: new Set(),
+      buildings: new Set(),
+      rooms: new Set(),
+      dates: new Set(),
+      months: new Map(),
+      times: new Set(),
+      formats: new Set()
+    };
+
+    const proctorMap = new Map();
+    const examinerMap = new Map();
+    const roomMap = new Map();
+
+    events.forEach((ev) => {
+      if (ev.department) facetsSets.departments.add(ev.department);
+      if (ev.discipline) facetsSets.disciplines.add(ev.discipline);
+      if (ev.examiner) facetsSets.examiners.add(ev.examiner);
+      ev.proctors.forEach((p) => facetsSets.proctors.add(p));
+      ev.programs.forEach((p) => facetsSets.programs.add(p));
+      ev.courses.forEach((c) => facetsSets.courses.add(c));
+      if (ev.language) facetsSets.languages.add(ev.language);
+      if (ev.building) facetsSets.buildings.add(ev.building);
+      if (ev.room) facetsSets.rooms.add(ev.room);
+      if (ev.dateIso) facetsSets.dates.add(ev.dateIso);
+      if (ev.monthKey) {
+        if (!facetsSets.months.has(ev.monthKey)) {
+          facetsSets.months.set(ev.monthKey, {
+            key: ev.monthKey,
+            year: ev.dateObj.year,
+            month: ev.dateObj.month,
+            label: `${MONTH_NAMES_RU[ev.dateObj.month - 1]} ${ev.dateObj.year}`,
+            shortLabel: `${MONTH_SHORT_RU[ev.dateObj.month - 1]} ${ev.dateObj.year}`,
+            count: 0,
+            students: 0
+          });
+        }
+        const mObj = facetsSets.months.get(ev.monthKey);
+        mObj.count++;
+        mObj.students += ev.students;
+      }
+      if (ev.time && ev.time !== "—") facetsSets.times.add(ev.time);
+      facetsSets.formats.add(ev.formatCanonical);
+
+      // Proctor stats
+      ev.proctors.forEach((p) => {
+        if (!proctorMap.has(p)) {
+          proctorMap.set(p, {
+            name: p,
+            slots: new Set(),
+            days: new Set(),
+            rooms: new Set(),
+            eventsCount: 0,
+            studentsTotal: 0,
+            proctorConflictSlots: new Set(),
+            roleConflictSlots: new Set()
+          });
+        }
+        const st = proctorMap.get(p);
+        st.slots.add(ev.slotKey);
+        if (ev.dateIso) st.days.add(ev.dateIso);
+        if (ev.room) st.rooms.add(ev.roomShort || ev.room);
+        st.eventsCount++;
+        st.studentsTotal += ev.students;
+      });
+
+      // Examiner stats
+      if (ev.examiner) {
+        if (!examinerMap.has(ev.examiner)) {
+          examinerMap.set(ev.examiner, {
+            name: ev.examiner,
+            slots: new Set(),
+            days: new Set(),
+            disciplines: new Set(),
+            eventsCount: 0,
+            studentsTotal: 0,
+            missingProctorEvents: 0,
+            roleConflictSlots: new Set()
+          });
+        }
+        const st = examinerMap.get(ev.examiner);
+        st.slots.add(ev.slotKey);
+        if (ev.dateIso) st.days.add(ev.dateIso);
+        if (ev.discipline) st.disciplines.add(ev.discipline);
+        st.eventsCount++;
+        st.studentsTotal += ev.students;
+        if (ev.hasMissingProctor) st.missingProctorEvents++;
+      }
+
+      // Room stats
+      const rKey = ev.room || "Не указана";
+      if (!roomMap.has(rKey)) {
+        roomMap.set(rKey, {
+          room: rKey,
+          building: ev.building,
+          roomShort: ev.roomShort,
+          isOnline: ev.isOnline,
+          slotsMap: new Map(),
+          days: new Set(),
+          eventsCount: 0,
+          studentsTotal: 0,
+          conflictSlots: new Set()
+        });
+      }
+      const rSt = roomMap.get(rKey);
+      if (ev.dateIso) rSt.days.add(ev.dateIso);
+      rSt.eventsCount++;
+      rSt.studentsTotal += ev.students;
+      if (!rSt.slotsMap.has(ev.slotKey)) rSt.slotsMap.set(ev.slotKey, 0);
+      rSt.slotsMap.set(ev.slotKey, rSt.slotsMap.get(ev.slotKey) + ev.students);
+      if (ev.hasRoomConflict) rSt.conflictSlots.add(ev.slotKey);
+    });
+
+    // Attach conflict counts to proctor & examiner stats
+    issueGroups.proctorConflicts.forEach((c) => {
+      if (proctorMap.has(c.person)) {
+        proctorMap.get(c.person).proctorConflictSlots.add(`${c.dateIso}|${c.time}`);
+      }
+    });
+    issueGroups.roleConflicts.forEach((c) => {
+      if (proctorMap.has(c.person)) {
+        proctorMap.get(c.person).roleConflictSlots.add(`${c.dateIso}|${c.time}`);
+      }
+      if (examinerMap.has(c.person)) {
+        examinerMap.get(c.person).roleConflictSlots.add(`${c.dateIso}|${c.time}`);
+      }
+    });
+
+    const sortRu = (a, b) => a.localeCompare(b, "ru");
+
+    const proctorStats = Array.from(proctorMap.values())
+      .map((s) => ({
+        name: s.name,
+        slotsCount: s.slots.size,
+        daysCount: s.days.size,
+        days: Array.from(s.days).sort(),
+        roomsCount: s.rooms.size,
+        rooms: Array.from(s.rooms).sort(sortRu),
+        eventsCount: s.eventsCount,
+        studentsTotal: s.studentsTotal,
+        proctorConflicts: s.proctorConflictSlots.size,
+        roleConflicts: s.roleConflictSlots.size,
+        totalConflicts: s.proctorConflictSlots.size + s.roleConflictSlots.size
+      }))
+      .sort((a, b) => b.totalConflicts - a.totalConflicts || b.slotsCount - a.slotsCount || b.studentsTotal - a.studentsTotal);
+
+    const examinerStats = Array.from(examinerMap.values())
+      .map((s) => ({
+        name: s.name,
+        slotsCount: s.slots.size,
+        daysCount: s.days.size,
+        days: Array.from(s.days).sort(),
+        disciplines: Array.from(s.disciplines).sort(sortRu),
+        eventsCount: s.eventsCount,
+        studentsTotal: s.studentsTotal,
+        missingProctorEvents: s.missingProctorEvents,
+        roleConflicts: s.roleConflictSlots.size
+      }))
+      .sort((a, b) => b.roleConflicts - a.roleConflicts || b.eventsCount - a.eventsCount || b.studentsTotal - a.studentsTotal);
+
+    const dualRoleStats = [];
+    proctorMap.forEach((pSt, name) => {
+      if (examinerMap.has(name)) {
+        const eSt = examinerMap.get(name);
+        dualRoleStats.push({
+          name,
+          asExaminerSlots: eSt.slots.size,
+          asExaminerEvents: eSt.eventsCount,
+          asProctorSlots: pSt.slots.size,
+          asProctorEvents: pSt.eventsCount,
+          sameSlotConflicts: pSt.roleConflictSlots.size,
+          totalSlots: new Set([...eSt.slots, ...pSt.slots]).size
+        });
+      }
+    });
+    dualRoleStats.sort((a, b) => b.sameSlotConflicts - a.sameSlotConflicts || b.totalSlots - a.totalSlots);
+
+    const roomStats = Array.from(roomMap.values())
+      .map((r) => {
+        let maxSlotStudents = 0;
+        r.slotsMap.forEach((v) => {
+          if (v > maxSlotStudents) maxSlotStudents = v;
+        });
+        return {
+          room: r.room,
+          building: r.building,
+          roomShort: r.roomShort,
+          isOnline: r.isOnline,
+          slotsCount: r.slotsMap.size,
+          daysCount: r.days.size,
+          eventsCount: r.eventsCount,
+          studentsTotal: r.studentsTotal,
+          maxSlotStudents,
+          conflictSlotsCount: r.conflictSlots.size
+        };
+      })
+      .sort((a, b) => b.conflictSlotsCount - a.conflictSlotsCount || b.slotsCount - a.slotsCount || b.studentsTotal - a.studentsTotal);
+
+    const totalEvents = events.length;
+    const totalStudents = events.reduce((sum, e) => sum + e.students, 0);
+    const offlineEventsCount = events.filter((e) => !e.isOnline).length;
+    const offlineWithProctor = events.filter((e) => !e.isOnline && e.proctors.length > 0).length;
+    const denominatorForProctor = opts.includeOnlineProctor ? totalEvents : offlineEventsCount;
+    const numeratorForProctor = opts.includeOnlineProctor
+      ? events.filter((e) => e.proctors.length > 0).length
+      : offlineWithProctor;
+
+    const kpis = {
+      totalEvents,
+      totalStudents,
+      criticalGroupsCount:
+        issueGroups.proctorConflicts.length +
+        issueGroups.roleConflicts.length +
+        issueGroups.roomConflicts.length,
+      criticalEventsCount: events.filter((e) => e.hasCritical).length,
+      proctorConflictCount: issueGroups.proctorConflicts.length,
+      roleConflictCount: issueGroups.roleConflicts.length,
+      roomConflictCount: issueGroups.roomConflicts.length,
+      missingProctorCount: issueGroups.missingProctor.length,
+      onlineMissingProctorCount: issueGroups.onlineNoProctor.length,
+      formatErrorCount: issueGroups.formatErrors.length,
+      formatEmptyCount,
+      formatInvalidCount,
+      formatValidCount,
+      warningGroupsCount: issueGroups.roomProctorMismatches.length,
+      warningEventsCount: events.filter((e) => e.hasWarning).length,
+      cleanEventsCount: events.filter((e) => !e.hasAnyProblem).length,
+      proctorCoveragePct:
+        denominatorForProctor > 0 ? Math.round((numeratorForProctor / denominatorForProctor) * 1000) / 10 : 100,
+      formatCoveragePct:
+        totalEvents > 0 ? Math.round((formatValidCount / totalEvents) * 1000) / 10 : 100,
+      uniqueRooms: facetsSets.rooms.size,
+      uniqueProctors: facetsSets.proctors.size,
+      uniqueExaminers: facetsSets.examiners.size,
+      uniqueDisciplines: facetsSets.disciplines.size,
+      uniqueDays: facetsSets.dates.size
+    };
+
+    const facets = {
+      departments: Array.from(facetsSets.departments).sort(sortRu),
+      disciplines: Array.from(facetsSets.disciplines).sort(sortRu),
+      examiners: Array.from(facetsSets.examiners).sort(sortRu),
+      proctors: Array.from(facetsSets.proctors).sort(sortRu),
+      programs: Array.from(facetsSets.programs).sort(sortRu),
+      courses: Array.from(facetsSets.courses).sort((a, b) => (parseInt(a, 10) || 99) - (parseInt(b, 10) || 99)),
+      languages: Array.from(facetsSets.languages).sort(sortRu),
+      buildings: Array.from(facetsSets.buildings).sort(sortRu),
+      rooms: Array.from(facetsSets.rooms).sort(sortRu),
+      dates: Array.from(facetsSets.dates).sort(),
+      months: Array.from(facetsSets.months.values()).sort((a, b) => a.key.localeCompare(b.key)),
+      times: Array.from(facetsSets.times).sort(),
+      formats: Array.from(facetsSets.formats).sort(sortRu)
+    };
+
+    return {
+      options: opts,
+      events,
+      kpis,
+      issueGroups,
+      facets,
+      proctorStats,
+      examinerStats,
+      dualRoleStats,
+      roomStats
+    };
+  }
+
+  function filterEvents(events, filters) {
+    if (!filters) return events;
+    const q = normKey(filters.search || "");
+    const dept = filters.department || "";
+    const disc = filters.discipline || "";
+    const exam = filters.examiner || "";
+    const proc = filters.proctor || "";
+    const prog = filters.program || "";
+    const course = filters.course || "";
+    const lang = filters.language || "";
+    const bldg = filters.building || "";
+    const room = filters.room || "";
+    const fmt = filters.format || "";
+    const status = filters.status || "";
+
+    return events.filter((ev) => {
+      if (q && !ev.searchBlob.includes(q)) return false;
+      if (dept && ev.department !== dept) return false;
+      if (disc && ev.discipline !== disc) return false;
+      if (exam && ev.examiner !== exam) return false;
+      if (proc) {
+        if (proc === "__NONE__") {
+          if (ev.proctors.length > 0) return false;
+        } else if (!ev.proctors.includes(proc)) {
+          return false;
+        }
+      }
+      if (prog && !ev.programs.includes(prog)) return false;
+      if (course && !ev.courses.includes(course)) return false;
+      if (lang && ev.language !== lang) return false;
+      if (bldg && ev.building !== bldg) return false;
+      if (room && ev.room !== room) return false;
+
+      if (fmt) {
+        if (fmt === "__EMPTY__" && ev.formatStatus !== "empty") return false;
+        if (fmt === "__INVALID__" && ev.formatStatus !== "invalid") return false;
+        if (fmt === "__VALID__" && ev.formatStatus !== "valid") return false;
+        if (fmt !== "__EMPTY__" && fmt !== "__INVALID__" && fmt !== "__VALID__" && ev.formatCanonical !== fmt) return false;
+      }
+
+      if (status) {
+        if (status === "any_problem" && !ev.hasAnyProblem) return false;
+        if (status === "critical" && !ev.hasCritical) return false;
+        if (status === "proctor_conflict" && !ev.hasProctorConflict) return false;
+        if (status === "role_conflict" && !ev.hasRoleConflict) return false;
+        if (status === "room_conflict" && !ev.hasRoomConflict) return false;
+        if (status === "missing_proctor" && !ev.hasMissingProctor) return false;
+        if (status === "online_no_proctor" && !ev.hasOnlineNoProctor) return false;
+        if (status === "format_error" && !ev.hasFormatError) return false;
+        if (status === "warning" && !ev.hasWarning) return false;
+        if (status === "ok" && ev.hasAnyProblem) return false;
+      }
+
+      return true;
+    });
+  }
+
+  function autoFitColumns(ws, aoa) {
+    const colWidths = [];
+    aoa.forEach((row) => {
+      row.forEach((cell, idx) => {
+        const len = String(cell === null || cell === undefined ? "" : cell).length;
+        colWidths[idx] = Math.min(55, Math.max(colWidths[idx] || 10, len + 3));
+      });
+    });
+    ws["!cols"] = colWidths.map((wch) => ({ wch }));
+  }
+
+  function appendSheet(wb, name, aoa, XLSX) {
+    const safeName = name.slice(0, 31).replace(/[\\/?*[\]:]/g, " ");
+    const ws = XLSX.utils.aoa_to_sheet(aoa);
+    autoFitColumns(ws, aoa);
+    XLSX.utils.book_append_sheet(wb, ws, safeName);
+  }
+
+  function buildErrorReportWorkbook(analysis, meta, XLSX) {
+    const wb = XLSX.utils.book_new();
+    const k = analysis.kpis;
+    const g = analysis.issueGroups;
+
+    // 1. Summary sheet
+    const summaryAoa = [
+      ["Отчет о контроле расписания экзаменов АУНГ", ""],
+      ["Источник данных", (meta && meta.sourceName) || "Выгрузка"],
+      ["Заголовок документа", (meta && meta.title) || ""],
+      ["Дата формирования отчета", new Date().toLocaleString("ru-RU")],
+      ["Учитывать «Онлайн» в ошибках прокторов", analysis.options.includeOnlineProctor ? "Да" : "Нет"],
+      ["", ""],
+      ["Показатель", "Значение"],
+      ["Всего экзаменационных событий", k.totalEvents],
+      ["Всего студенто-экзаменов", k.totalStudents],
+      ["Критических конфликтов (групп)", k.criticalGroupsCount],
+      ["  — Проктор в 2+ аудиториях одновременно", k.proctorConflictCount],
+      ["  — Конфликт ролей (Экзаменатор + Проктор)", k.roleConflictCount],
+      ["  — Разные дисциплины в одной аудитории", k.roomConflictCount],
+      ["Событий без проктора (ошибка)", k.missingProctorCount],
+      ["Онлайн-событий без проктора (инфо)", k.onlineMissingProctorCount],
+      ["Событий с ошибкой формы проведения", k.formatErrorCount],
+      ["  — Пустая форма проведения", k.formatEmptyCount],
+      ["  — Нестандартная форма проведения", k.formatInvalidCount],
+      ["Предупреждений (несогласованный проктор при совмещении)", k.warningGroupsCount],
+      ["Покрытие прокторами (%)", `${k.proctorCoveragePct}%`],
+      ["Корректная форма проведения (%)", `${k.formatCoveragePct}%`]
+    ];
+    appendSheet(wb, "Сводка", summaryAoa, XLSX);
+
+    // 2. Proctor conflicts
+    const pcAoa = [
+      ["Код", "Дата", "Время", "Проктор", "Аудитории", "Поток", "Дисциплина", "Экзаменатор", "Кол-во студ."]
+    ];
+    g.proctorConflicts.forEach((c) => {
+      c.events.forEach((ev) => {
+        pcAoa.push([c.id, ev.dateDisplay, ev.time, c.person, ev.room, ev.stream, ev.discipline, ev.examiner, ev.students]);
+      });
+    });
+    if (pcAoa.length === 1) pcAoa.push(["Конфликтов не обнаружено"]);
+    appendSheet(wb, "Конфликты прокторов", pcAoa, XLSX);
+
+    // 3. Role conflicts
+    const rcAoa = [
+      ["Код", "Дата", "Время", "Сотрудник", "Роль в событии", "Поток", "Дисциплина", "Аудитория", "Кол-во студ."]
+    ];
+    g.roleConflicts.forEach((c) => {
+      c.examinerEvents.forEach((ev) => {
+        rcAoa.push([c.id, ev.dateDisplay, ev.time, c.person, "Экзаменатор", ev.stream, ev.discipline, ev.room, ev.students]);
+      });
+      c.proctorEvents.forEach((ev) => {
+        rcAoa.push([c.id, ev.dateDisplay, ev.time, c.person, "Проктор", ev.stream, ev.discipline, ev.room, ev.students]);
+      });
+    });
+    if (rcAoa.length === 1) rcAoa.push(["Конфликтов ролей не обнаружено"]);
+    appendSheet(wb, "Конфликт ролей", rcAoa, XLSX);
+
+    // 4. Room discipline conflicts
+    const rmAoa = [
+      ["Код", "Дата", "Время", "Аудитория", "Суммарно студ.", "Поток", "Дисциплина", "Экзаменатор", "Проктор", "Студ. в потоке"]
+    ];
+    g.roomConflicts.forEach((c) => {
+      c.events.forEach((ev) => {
+        rmAoa.push([c.id, ev.dateDisplay, ev.time, ev.room, c.totalStudents, ev.stream, ev.discipline, ev.examiner, ev.proctorRaw || "—", ev.students]);
+      });
+    });
+    if (rmAoa.length === 1) rmAoa.push(["Конфликтов аудиторий не обнаружено"]);
+    appendSheet(wb, "Конфликты аудиторий", rmAoa, XLSX);
+
+    // 5. Missing proctors
+    const mpAoa = [
+      ["Дата", "Время", "Аудитория", "Поток", "Дисциплина", "Отдел", "Экзаменатор", "Языковое отделение", "Кол-во студ."]
+    ];
+    g.missingProctor.forEach((ev) => {
+      mpAoa.push([ev.dateDisplay, ev.time, ev.room, ev.stream, ev.discipline, ev.department, ev.examiner, ev.language, ev.students]);
+    });
+    if (mpAoa.length === 1) mpAoa.push(["Событий без проктора не обнаружено"]);
+    appendSheet(wb, "Без проктора", mpAoa, XLSX);
+
+    // 6. Format errors
+    const fmAoa = [
+      ["Дата", "Время", "Поток", "Дисциплина", "Отдел", "Экзаменатор", "Проктор", "Текущее значение формы", "Аудитория", "Кол-во студ."]
+    ];
+    g.formatErrors.forEach((ev) => {
+      fmAoa.push([
+        ev.dateDisplay,
+        ev.time,
+        ev.stream,
+        ev.discipline,
+        ev.department,
+        ev.examiner,
+        ev.proctorRaw || "—",
+        ev.formatRaw || "(пусто)",
+        ev.room,
+        ev.students
+      ]);
+    });
+    if (fmAoa.length === 1) fmAoa.push(["Ошибок формы проведения не обнаружено"]);
+    appendSheet(wb, "Ошибка формы экзамена", fmAoa, XLSX);
+
+    // 7. Warnings (merged stream proctor mismatch)
+    const wmAoa = [
+      ["Код", "Дата", "Время", "Аудитория", "Дисциплина", "Поток", "Проктор", "Кол-во студ.", "Описание"]
+    ];
+    g.roomProctorMismatches.forEach((c) => {
+      c.events.forEach((ev) => {
+        wmAoa.push([c.id, ev.dateDisplay, ev.time, ev.room, ev.discipline, ev.stream, ev.proctorRaw || "(не назначен)", ev.students, c.detail]);
+      });
+    });
+    if (wmAoa.length === 1) wmAoa.push(["Предупреждений не обнаружено"]);
+    appendSheet(wb, "Предупреждения", wmAoa, XLSX);
+
+    return wb;
+  }
+
+  function buildFilteredTableWorkbook(filteredEvents, meta, XLSX) {
+    const wb = XLSX.utils.book_new();
+    const aoa = [
+      [
+        "Дата",
+        "Время",
+        "Аудитория",
+        "Суммарно в ауд.",
+        "Поток/группа",
+        "Дисциплина",
+        "Отдел дисциплины",
+        "Экзаменатор",
+        "Проктор",
+        "Форма проведения",
+        "Языковое отделение",
+        "Курс",
+        "Образовательная программа",
+        "Кол-во обучающихся",
+        "Статус контроля",
+        "Выявленные проблемы"
+      ]
+    ];
+
+    const severityLabel = {
+      critical: "Критический конфликт",
+      error: "Ошибка заполнения",
+      warning: "Предупреждение",
+      ok: "Норма"
+    };
+
+    filteredEvents.forEach((ev) => {
+      aoa.push([
+        ev.dateDisplay,
+        ev.time,
+        ev.room,
+        ev.isOnline ? ev.students : ev.roomSlotTotalStudents,
+        ev.stream,
+        ev.discipline,
+        ev.department,
+        ev.examiner,
+        ev.proctorRaw || "",
+        ev.formatRaw || "",
+        ev.language,
+        ev.courseRaw,
+        ev.programRaw,
+        ev.students,
+        severityLabel[ev.severity] || ev.severity,
+        ev.issues.map((i) => i.label).join("; ")
+      ]);
+    });
+
+    appendSheet(wb, "Реестр экзаменов", aoa, XLSX);
+    return wb;
+  }
+
+  function formatDateHuman(iso) {
+    if (!iso) return "";
+    const parts = iso.split("-");
+    if (parts.length !== 3) return iso;
+    const y = parseInt(parts[0], 10);
+    const m = parseInt(parts[1], 10);
+    const d = parseInt(parts[2], 10);
+    const dt = new Date(y, m - 1, d);
+    const wdNames = ["Воскресенье", "Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота"];
+    return `${d} ${MONTH_NAMES_GEN_RU[m - 1]} ${y} (${wdNames[dt.getDay()]})`;
+  }
+
+  return {
+    ALLOWED_FORMATS,
+    MONTH_NAMES_RU,
+    MONTH_NAMES_GEN_RU,
+    MONTH_SHORT_RU,
+    cleanText,
+    normKey,
+    parseDateValue,
+    parseTimeValue,
+    parsePrograms,
+    parseCourses,
+    parseProctors,
+    parseRoom,
+    parseFormat,
+    parseWorkbook,
+    parseBaseline,
+    normalizeRows,
+    analyzeSchedule,
+    filterEvents,
+    buildErrorReportWorkbook,
+    buildFilteredTableWorkbook,
+    formatDateHuman
+  };
+});

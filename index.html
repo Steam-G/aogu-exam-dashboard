@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Дашборд контроля расписания экзаменов — АУНГ</title>
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <!-- Global Drag & Drop Overlay -->
+  <div id="dropOverlay" class="drop-overlay" aria-hidden="true">
+    <div class="drop-overlay-card">
+      <div class="drop-icon">📊</div>
+      <h2>Отпустите файл Excel для анализа</h2>
+      <p>Поддерживаются выгрузки расписания экзаменов АУНГ в формате <strong>.xlsx</strong> и <strong>.xls</strong></p>
+    </div>
+  </div>
+
+  <!-- Toast notifications -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <!-- Topbar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-badge" aria-hidden="true">АУНГ</div>
+        <div class="brand-text">
+          <h1>Контроль расписания экзаменов</h1>
+          <div class="brand-sub" id="datasetSubtitle">Загрузка выгрузки...</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <label class="btn btn-primary btn-upload" for="excelFileInput" title="Загрузить новую выгрузку расписания в формате Excel (.xlsx, .xls)">
+          <span class="btn-ico">⬆</span>
+          <span>Загрузить .xlsx</span>
+          <input type="file" id="excelFileInput" accept=".xlsx,.xls,.csv" hidden />
+        </label>
+
+        <button type="button" id="btnResetBaseline" class="btn btn-ghost" hidden title="Вернуться к встроенной выгрузке">
+          ↺ Встроенная
+        </button>
+
+        <div class="action-divider"></div>
+
+        <button type="button" id="btnExportErrors" class="btn btn-warn" title="Скачать многостраничный Excel-отчет по всем выявленным конфликтам и пропускам">
+          <span class="btn-ico">📋</span>
+          <span>Отчет ошибок</span>
+        </button>
+
+        <button type="button" id="btnExportTable" class="btn btn-secondary" title="Экспортировать текущую отфильтрованную таблицу в Excel">
+          <span class="btn-ico">⬇</span>
+          <span>Экспорт таблицы</span>
+        </button>
+
+        <div class="action-divider"></div>
+
+        <label class="online-toggle" title="Включить или исключить события с аудиторией «Онлайн» из подсчета ошибок отсутствующего проктора">
+          <input type="checkbox" id="toggleOnlineProctor" />
+          <span class="online-toggle-label">
+            Проктор для «Онлайн»
+            <span id="onlineNoProctorBadge" class="mini-pill">0</span>
+          </span>
+        </label>
+
+        <button type="button" id="btnThemeToggle" class="btn btn-icon" title="Переключить светлую/темную тему" aria-label="Переключить тему">
+          🌙
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Global Filter Bar -->
+    <section class="filter-panel" aria-label="Фильтры расписания">
+      <div class="filter-row filter-row-main">
+        <div class="filter-field filter-search">
+          <label for="fSearch">Быстрый поиск</label>
+          <div class="input-wrap">
+            <span class="input-ico">🔍</span>
+            <input type="text" id="fSearch" placeholder="Дисциплина, ФИО, поток, аудитория, ОП..." autocomplete="off" />
+            <button type="button" class="input-clear" id="fSearchClear" hidden title="Очистить поиск">×</button>
+          </div>
+        </div>
+
+        <div class="filter-field" data-combo="examiner">
+          <label>Экзаменатор</label>
+          <div class="combo-box" id="combo-examiner"></div>
+        </div>
+
+        <div class="filter-field" data-combo="proctor">
+          <label>Проктор</label>
+          <div class="combo-box" id="combo-proctor"></div>
+        </div>
+
+        <div class="filter-field" data-combo="discipline">
+          <label>Дисциплина</label>
+          <div class="combo-box" id="combo-discipline"></div>
+        </div>
+
+        <div class="filter-field" data-combo="program">
+          <label>Образовательная программа</label>
+          <div class="combo-box" id="combo-program"></div>
+        </div>
+
+        <div class="filter-field filter-toggle-col">
+          <label>&nbsp;</label>
+          <button type="button" id="btnToggleMoreFilters" class="btn btn-secondary btn-full">
+            <span>Свернуть фильтры</span>
+            <span class="chev">▴</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="filter-row filter-row-extra" id="extraFiltersRow">
+        <div class="filter-field">
+          <label for="fDepartment">Факультет / отдел</label>
+          <select id="fDepartment"></select>
+        </div>
+
+        <div class="filter-field">
+          <label for="fBuilding">Корпус</label>
+          <select id="fBuilding"></select>
+        </div>
+
+        <div class="filter-field" data-combo="room">
+          <label>Аудитория</label>
+          <div class="combo-box" id="combo-room"></div>
+        </div>
+
+        <div class="filter-field filter-narrow">
+          <label for="fCourse">Курс</label>
+          <select id="fCourse"></select>
+        </div>
+
+        <div class="filter-field">
+          <label for="fLanguage">Языковое отделение</label>
+          <select id="fLanguage"></select>
+        </div>
+
+        <div class="filter-field">
+          <label for="fFormat">Форма проведения</label>
+          <select id="fFormat">
+            <option value="">Все формы</option>
+            <option value="__EMPTY__">Не заполнено (ошибка)</option>
+            <option value="__INVALID__">Нестандартная (ошибка)</option>
+            <option value="__VALID__">Корректные (Письм. / Тест.)</option>
+            <option value="Письменный">Письменный</option>
+            <option value="Тестирование">Тестирование</option>
+          </select>
+        </div>
+
+        <div class="filter-field">
+          <label for="fStatus">Статус контроля</label>
+          <select id="fStatus">
+            <option value="">Все события</option>
+            <option value="any_problem">Все с проблемами</option>
+            <option value="critical">Критические конфликты</option>
+            <option value="proctor_conflict">— Конфликт проктора (2+ ауд.)</option>
+            <option value="role_conflict">— Конфликт ролей (экз.+прокт.)</option>
+            <option value="room_conflict">— Конфликт аудитории (разн. дисц.)</option>
+            <option value="missing_proctor">Не назначен проктор</option>
+            <option value="online_no_proctor">Онлайн без проктора</option>
+            <option value="format_error">Ошибка формы проведения</option>
+            <option value="warning">Предупреждения (совмещения)</option>
+            <option value="ok">Без замечаний</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="filter-footer">
+        <div class="active-chips" id="activeChips"></div>
+        <div class="filter-summary">
+          <span id="filterSummaryText">Показано: 0 событий</span>
+          <button type="button" id="btnClearFilters" class="btn-link" hidden>Сбросить все фильтры</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs-bar" role="tablist" aria-label="Разделы дашборда">
+      <button type="button" class="tab-btn active" role="tab" data-tab="overview" aria-selected="true">
+        <span class="tab-ico">📊</span>
+        <span>Обзор и контроль</span>
+        <span class="tab-badge badge-danger" id="tabBadgeCritical" hidden>0</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="calendar" aria-selected="false">
+        <span class="tab-ico">📅</span>
+        <span>Календарь экзаменов</span>
+        <span class="tab-badge badge-primary" id="tabBadgeDays">0 дн.</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="rooms" aria-selected="false">
+        <span class="tab-ico">🏛</span>
+        <span>Загруженность аудиторий</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="staff" aria-selected="false">
+        <span class="tab-ico">👥</span>
+        <span>Прокторы и экзаменаторы</span>
+      </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="registry" aria-selected="false">
+        <span class="tab-ico">📑</span>
+        <span>Реестр экзаменов</span>
+        <span class="tab-badge badge-neutral" id="tabBadgeRegistry">0</span>
+      </button>
+    </nav>
+
+    <!-- TAB 1: Overview & Anomaly Control -->
+    <section class="tab-panel active" id="panel-overview" role="tabpanel"></section>
+
+    <!-- TAB 2: Exam Calendar -->
+    <section class="tab-panel" id="panel-calendar" role="tabpanel"></section>
+
+    <!-- TAB 3: Auditorium Load Matrix -->
+    <section class="tab-panel" id="panel-rooms" role="tabpanel"></section>
+
+    <!-- TAB 4: Proctors & Examiners Workload -->
+    <section class="tab-panel" id="panel-staff" role="tabpanel"></section>
+
+    <!-- TAB 5: Full Exam Registry Table -->
+    <section class="tab-panel" id="panel-registry" role="tabpanel"></section>
+  </main>
+
+  <!-- Event / Slot Detail Modal -->
+  <div id="detailModal" class="modal-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="modalTitle">Детали события</h3>
+          <div id="modalSubtitle" class="modal-subtitle"></div>
+        </div>
+        <button type="button" id="modalCloseBtn" class="btn btn-icon" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer" id="modalFooter"></div>
+    </div>
+  </div>
+
+  <!-- Local dependencies (100% offline-capable) -->
+  <script src="./vendor/xlsx.full.min.js"></script>
+  <script src="./data/baseline-data.js"></script>
+  <script src="./js/engine.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>
