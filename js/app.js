@@ -11,6 +11,7 @@
     selectedMonth: "", // "YYYY-MM" or "__ALL__"
     isCustomFile: false,
     includeOnlineProctor: false,
+    checkRoomDisciplineConflict: false,
     analysis: null,
     filteredEvents: [],
 
@@ -374,7 +375,8 @@
 
   function runAnalysis() {
     state.analysis = E.analyzeSchedule(getPeriodEvents(), {
-      includeOnlineProctor: state.includeOnlineProctor
+      includeOnlineProctor: state.includeOnlineProctor,
+      checkRoomDisciplineConflict: state.checkRoomDisciplineConflict
     });
   }
 
@@ -519,6 +521,10 @@
     renderPeriodBar();
 
     document.getElementById("onlineNoProctorBadge").textContent = k.onlineMissingProctorCount;
+    const roomMultiBadge = document.getElementById("roomMultiDiscBadge");
+    if (roomMultiBadge) roomMultiBadge.textContent = k.roomMultiDisciplineCount;
+    const roomToggleEl = document.getElementById("toggleRoomConflictCheck");
+    if (roomToggleEl) roomToggleEl.checked = state.checkRoomDisciplineConflict;
 
     const critBadge = document.getElementById("tabBadgeCritical");
     critBadge.textContent = k.criticalGroupsCount;
@@ -631,14 +637,50 @@
     const days = Array.from(dayMap.values()).sort((a, b) => a.iso.localeCompare(b.iso));
     const maxDay = days.length ? Math.max(...days.map((d) => d.count)) : 1;
 
-    // Issue tabs counts
+    // Issue tabs counts & tooltips
     const issueTabDefs = [
-      { id: "proctorConflicts", label: "Конфликты прокторов", count: g.proctorConflicts.length, sev: "critical" },
-      { id: "selfProctoring", label: "Самопрокторинг", count: g.selfProctoring.length, sev: "critical" },
-      { id: "roomConflicts", label: "Конфликты аудиторий", count: g.roomConflicts.length, sev: "critical" },
-      { id: "roomProctorMismatches", label: "Несоглас. совмещения", count: g.roomProctorMismatches.length, sev: "warning" },
-      { id: "missingProctor", label: "Без проктора", count: g.missingProctor.length, sev: "error" },
-      { id: "formatErrors", label: "Ошибка формы экзамена", count: g.formatErrors.length, sev: "error" }
+      {
+        id: "proctorConflicts",
+        label: "Конфликты прокторов",
+        count: g.proctorConflicts.length,
+        sev: "critical",
+        tooltip: "Один проктор назначен одновременно в 2 или более разные физические аудитории на одну дату и время."
+      },
+      {
+        id: "selfProctoring",
+        label: "Самопрокторинг",
+        count: g.selfProctoring.length,
+        sev: "critical",
+        tooltip: "Преподаватель-экзаменатор указан проктором на собственном экзамене. Нахождение экзаменатором в одной аудитории и проктором в другой ошибкой не считается."
+      },
+      {
+        id: "roomConflicts",
+        label: "Разные дисц. в 1 ауд.",
+        count: g.roomConflicts.length,
+        sev: state.checkRoomDisciplineConflict ? "critical" : "warning",
+        tooltip: "В одной аудитории в один слот стоят разные дисциплины. Это допустимо для больших аудиторий и малых потоков — учет как ошибки включается переключателем."
+      },
+      {
+        id: "roomProctorMismatches",
+        label: "Прокторы при совмещении",
+        count: g.roomProctorMismatches.length,
+        sev: "warning",
+        tooltip: "Потоки одной дисциплины объединены в одной аудитории и слоте, но у них назначены разные прокторы или у части потоков проктор пуст (экзаменаторы не проверяются)."
+      },
+      {
+        id: "missingProctor",
+        label: "Без проктора",
+        count: g.missingProctor.length,
+        sev: "error",
+        tooltip: "У экзаменационного потока не заполнен столбец «Проктор». Учет событий «Онлайн» настраивается отдельным переключателем в шапке."
+      },
+      {
+        id: "formatErrors",
+        label: "Ошибка формы экзамена",
+        count: g.formatErrors.length,
+        sev: "error",
+        tooltip: "Поле «Форма проведения экзамена» пустое или отличается от допустимых значений («Письменный» или «Тестирование»)."
+      }
     ];
 
     panel.innerHTML = `
@@ -658,7 +700,7 @@
         <div class="kpi-card ${k.criticalGroupsCount > 0 ? "kpi-danger" : "kpi-ok"} clickable" data-kpi-status="critical">
           <div class="kpi-label">Критические конфликты</div>
           <div class="kpi-value">${k.criticalGroupsCount}</div>
-          <div class="kpi-meta">Прокт: ${k.proctorConflictCount} • Самопр: ${k.selfProctoringCount} • Ауд: ${k.roomConflictCount}</div>
+          <div class="kpi-meta">Прокт: ${k.proctorConflictCount} • Самопр: ${k.selfProctoringCount}${state.checkRoomDisciplineConflict ? ` • Ауд: ${k.roomConflictCount}` : ""}</div>
         </div>
 
         <div class="kpi-card ${k.missingProctorCount > 0 ? "kpi-warn" : "kpi-ok"} clickable" data-kpi-status="missing_proctor">
@@ -760,7 +802,7 @@
 
         <div class="issue-tabs">
           ${issueTabDefs.map((t) => `
-            <button type="button" class="issue-tab-btn ${state.overviewIssueTab === t.id ? "active" : ""}" data-issue-tab="${t.id}">
+            <button type="button" class="issue-tab-btn ${state.overviewIssueTab === t.id ? "active" : ""}" data-issue-tab="${t.id}" data-tooltip="${esc(t.tooltip)}" aria-label="${esc(t.label)}: ${esc(t.tooltip)}">
               <span>${esc(t.label)}</span>
               <span class="pill ${t.count === 0 ? "pill-ok" : t.sev === "critical" ? "pill-critical" : t.sev === "warning" ? "pill-warning" : "pill-error"}">${t.count}</span>
             </button>
@@ -865,15 +907,29 @@
     }
 
     if (tabId === "roomConflicts") {
-      if (!g.roomConflicts.length) return `<div class="empty-state"><div class="empty-state-ico">✅</div>Конфликтов аудиторий (разные дисциплины в одной аудитории в один слот) не обнаружено.</div>`;
-      return `<div class="issue-list">${g.roomConflicts.map((c) => `
-        <div class="issue-card">
+      const isErr = state.checkRoomDisciplineConflict;
+      const statusStrip = `
+        <div style="margin-bottom:12px;padding:10px 12px;border-radius:8px;border:1px solid ${isErr ? "var(--danger-border)" : "var(--info-border)"};background:${isErr ? "var(--danger-bg)" : "var(--info-bg)"};display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <div style="font-size:12.5px;color:${isErr ? "var(--danger-text)" : "var(--info-text)"}">
+            <strong>${isErr ? "Активная проверка (считается критическим конфликтом)" : "Режим статистики (не считается ошибкой)"}</strong> — разные дисциплины допустимы в больших аудиториях при малых потоках.
+          </div>
+          <label class="online-toggle" style="background:var(--bg-elevated)">
+            <input type="checkbox" id="inlineToggleRoomConflict" ${isErr ? "checked" : ""} />
+            <span>Считать критической ошибкой</span>
+          </label>
+        </div>
+      `;
+      if (!g.roomConflicts.length) {
+        return `${statusStrip}<div class="empty-state"><div class="empty-state-ico">✅</div>Случаев проведения разных дисциплин в одной аудитории в один слот не обнаружено.</div>`;
+      }
+      return `${statusStrip}<div class="issue-list">${g.roomConflicts.map((c) => `
+        <div class="issue-card ${isErr ? "" : "sev-warning"}">
           <div class="issue-card-top">
             <div class="issue-card-title">
-              <span class="pill pill-critical">${esc(c.id)}</span>
+              <span class="pill ${isErr ? "pill-critical" : "pill-warning"}">${esc(c.id)}</span>
               <span>🏛 ${esc(c.room)}</span>
               <span class="pill pill-muted">${esc(c.dateDisplay)} • ${esc(c.time)}</span>
-              <span class="pill pill-critical">${c.disciplines.length} разные дисциплины • всего ${c.totalStudents} студ.</span>
+              <span class="pill ${isErr ? "pill-critical" : "pill-warning"}">${c.disciplines.length} разные дисциплины • всего ${c.totalStudents} студ.</span>
             </div>
             <div class="issue-card-actions">
               <button type="button" class="btn btn-secondary btn-sm" data-open-rooms="${esc(c.dateIso)}">🏛 В шахматке</button>
@@ -1023,6 +1079,15 @@
     root.querySelectorAll("[data-event-id]").forEach((tr) => {
       tr.addEventListener("click", () => openEventModal(tr.dataset.eventId));
     });
+    const inlineRoomToggle = root.querySelector("#inlineToggleRoomConflict");
+    if (inlineRoomToggle) {
+      inlineRoomToggle.addEventListener("change", (e) => {
+        state.checkRoomDisciplineConflict = e.target.checked;
+        runAnalysis();
+        recomputeFiltered(false);
+        renderAll();
+      });
+    }
   }
 
   // ---------- TAB 2: Exam Calendar with Filter Highlighting ----------
@@ -1445,7 +1510,8 @@
             const discs = Array.from(new Set(slotEvs.map((e) => e.discipline)));
             const proctors = Array.from(new Set(slotEvs.map((e) => e.proctorRaw).filter(Boolean)));
             const hasNoProc = slotEvs.some((e) => e.hasMissingProctor);
-            const isRoomConf = !rObj.isOnline && discs.length >= 2;
+            const hasMultiDisc = !rObj.isOnline && discs.length >= 2;
+            const isRoomConf = hasMultiDisc && state.checkRoomDisciplineConflict;
 
             let boxCls = "room-slot-box";
             if (isRoomConf) boxCls += " room-conflict";
@@ -1460,7 +1526,7 @@
                     <span class="pill ${isRoomConf ? "pill-critical" : totStud >= 50 ? "pill-error" : "pill-muted"}">${totStud} ст.</span>
                     ${slotEvs.length > 1 ? `<span class="pill pill-muted">${slotEvs.length} пот.</span>` : ""}
                   </div>
-                  ${isRoomConf ? `<div style="margin-bottom:4px"><span class="pill pill-critical">КОНФЛИКТ: ${discs.length} дисц.</span></div>` : ""}
+                  ${isRoomConf ? `<div style="margin-bottom:4px"><span class="pill pill-critical">КОНФЛИКТ: ${discs.length} дисц.</span></div>` : hasMultiDisc ? `<div style="margin-bottom:4px"><span class="pill pill-warning">${discs.length} дисц. (совм.)</span></div>` : ""}
                   <div class="rs-disc">${esc(discs.join(" / "))}</div>
                   <div class="rs-meta">
                     ${proctors.length ? `🛡 ${esc(proctors.join(", "))}` : ""}
@@ -2144,6 +2210,16 @@
       recomputeFiltered(false);
       renderAll();
     });
+
+    const roomCheckEl = document.getElementById("toggleRoomConflictCheck");
+    if (roomCheckEl) {
+      roomCheckEl.addEventListener("change", (e) => {
+        state.checkRoomDisciplineConflict = e.target.checked;
+        runAnalysis();
+        recomputeFiltered(false);
+        renderAll();
+      });
+    }
 
     // Global Drag & Drop
     let dragCounter = 0;

@@ -572,9 +572,12 @@
   }
 
   function analyzeSchedule(rawEvents, options) {
-    const opts = Object.assign({ includeOnlineProctor: false }, options || {});
+    const opts = Object.assign(
+      { includeOnlineProctor: false, checkRoomDisciplineConflict: false },
+      options || {}
+    );
 
-    // Clone base events so repeated analysis (e.g. toggling includeOnlineProctor) is pure
+    // Clone base events so repeated analysis (e.g. toggling options) is pure
     const events = rawEvents.map((ev) =>
       Object.assign({}, ev, {
         issues: [],
@@ -583,6 +586,7 @@
         hasProctorConflict: false,
         hasSelfProctoring: false,
         hasRoomConflict: false,
+        hasRoomMultiDiscipline: false,
         hasMissingProctor: false,
         hasOnlineNoProctor: false,
         hasFormatError: false,
@@ -716,11 +720,13 @@
       if (distinctDisciplines.length >= 2) {
         roomConfIdx++;
         const groupId = `RM-${roomConfIdx}`;
+        const isErrorEnabled = Boolean(opts.checkRoomDisciplineConflict);
         const detail = `В аудитории «${entry.room}» одновременно стоят разные дисциплины: ${distinctDisciplines.join(" / ")} (всего ${totalStudents} студ.)`;
         issueGroups.roomConflicts.push({
           id: groupId,
           code: "ROOM_DISCIPLINE_CONFLICT",
-          severity: "critical",
+          severity: isErrorEnabled ? "critical" : "info",
+          isErrorEnabled,
           room: entry.room,
           building: entry.building,
           roomShort: entry.roomShort,
@@ -733,15 +739,18 @@
           detail
         });
         entry.events.forEach((ev) => {
-          ev.hasCritical = true;
-          ev.hasRoomConflict = true;
-          ev.issues.push({
-            code: "ROOM_DISCIPLINE_CONFLICT",
-            severity: "critical",
-            label: "Конфликт аудитории (разные дисц.)",
-            detail,
-            groupId
-          });
+          ev.hasRoomMultiDiscipline = true;
+          if (isErrorEnabled) {
+            ev.hasCritical = true;
+            ev.hasRoomConflict = true;
+            ev.issues.push({
+              code: "ROOM_DISCIPLINE_CONFLICT",
+              severity: "critical",
+              label: "Конфликт аудитории (разные дисц.)",
+              detail,
+              groupId
+            });
+          }
         });
       } else if (entry.events.length >= 2) {
         // Merged streams of the SAME discipline: check proctor consistency
@@ -1049,17 +1058,20 @@
       ? events.filter((e) => e.proctors.length > 0).length
       : offlineWithProctor;
 
+    const roomActiveConflictsCount = opts.checkRoomDisciplineConflict ? issueGroups.roomConflicts.length : 0;
+
     const kpis = {
       totalEvents,
       totalStudents,
       criticalGroupsCount:
         issueGroups.proctorConflicts.length +
         issueGroups.selfProctoring.length +
-        issueGroups.roomConflicts.length,
+        roomActiveConflictsCount,
       criticalEventsCount: events.filter((e) => e.hasCritical).length,
       proctorConflictCount: issueGroups.proctorConflicts.length,
       selfProctoringCount: issueGroups.selfProctoring.length,
-      roomConflictCount: issueGroups.roomConflicts.length,
+      roomConflictCount: roomActiveConflictsCount,
+      roomMultiDisciplineCount: issueGroups.roomConflicts.length,
       missingProctorCount: issueGroups.missingProctor.length,
       onlineMissingProctorCount: issueGroups.onlineNoProctor.length,
       formatErrorCount: issueGroups.formatErrors.length,
@@ -1154,7 +1166,7 @@
         if (status === "critical" && !ev.hasCritical) return false;
         if (status === "proctor_conflict" && !ev.hasProctorConflict) return false;
         if (status === "self_proctoring" && !ev.hasSelfProctoring) return false;
-        if (status === "room_conflict" && !ev.hasRoomConflict) return false;
+        if (status === "room_conflict" && !ev.hasRoomMultiDiscipline) return false;
         if (status === "missing_proctor" && !ev.hasMissingProctor) return false;
         if (status === "online_no_proctor" && !ev.hasOnlineNoProctor) return false;
         if (status === "format_error" && !ev.hasFormatError) return false;
@@ -1198,6 +1210,7 @@
       ["Заголовок документа", (meta && meta.title) || ""],
       ["Дата формирования отчета", new Date().toLocaleString("ru-RU")],
       ["Учитывать «Онлайн» в ошибках прокторов", analysis.options.includeOnlineProctor ? "Да" : "Нет"],
+      ["Считать ошибкой разные дисциплины в 1 аудитории", analysis.options.checkRoomDisciplineConflict ? "Да" : "Нет (статистика)"],
       ["", ""],
       ["Показатель", "Значение"],
       ["Всего экзаменационных событий", k.totalEvents],
@@ -1205,7 +1218,8 @@
       ["Критических конфликтов (групп)", k.criticalGroupsCount],
       ["  — Проктор в 2+ аудиториях одновременно", k.proctorConflictCount],
       ["  — Самопрокторинг (экзаменатор = проктор на своем экзамене)", k.selfProctoringCount],
-      ["  — Разные дисциплины в одной аудитории", k.roomConflictCount],
+      ["  — Разные дисциплины в одной аудитории (вкл. в ошибки)", k.roomConflictCount],
+      ["Разные дисциплины в одной аудитории (всего случаев, статистика)", k.roomMultiDisciplineCount],
       ["Событий без проктора (ошибка)", k.missingProctorCount],
       ["Онлайн-событий без проктора (инфо)", k.onlineMissingProctorCount],
       ["Событий с ошибкой формы проведения", k.formatErrorCount],

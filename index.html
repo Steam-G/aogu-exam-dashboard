@@ -66,6 +66,14 @@
           </span>
         </label>
 
+        <label class="online-toggle" title="Включить или отключить проверку разных дисциплин в одной аудитории как критической ошибки (при отключении случаи остаются доступными для статистики)">
+          <input type="checkbox" id="toggleRoomConflictCheck" />
+          <span class="online-toggle-label">
+            Разные дисц. в 1 ауд.
+            <span id="roomMultiDiscBadge" class="mini-pill">0</span>
+          </span>
+        </label>
+
         <button type="button" id="btnThemeToggle" class="btn btn-icon" title="Переключить светлую/темную тему" aria-label="Переключить тему">
           🌙
         </button>
@@ -118,13 +126,13 @@
         <div class="filter-field filter-toggle-col">
           <label>&nbsp;</label>
           <button type="button" id="btnToggleMoreFilters" class="btn btn-secondary btn-full">
-            <span>Свернуть фильтры</span>
-            <span class="chev">▴</span>
+            <span>Еще фильтры</span>
+            <span class="chev">▾</span>
           </button>
         </div>
       </div>
 
-      <div class="filter-row filter-row-extra" id="extraFiltersRow">
+      <div class="filter-row filter-row-extra collapsed" id="extraFiltersRow">
         <div class="filter-field">
           <label for="fDepartment">Факультет / отдел</label>
           <select id="fDepartment"></select>
@@ -170,7 +178,7 @@
             <option value="critical">Критические конфликты</option>
             <option value="proctor_conflict">— Конфликт проктора (2+ ауд.)</option>
             <option value="self_proctoring">— Самопрокторинг (свой экзамен)</option>
-            <option value="room_conflict">— Конфликт аудитории (разн. дисц.)</option>
+            <option value="room_conflict">— Разные дисциплины в 1 аудитории</option>
             <option value="missing_proctor">Не назначен проктор</option>
             <option value="online_no_proctor">Онлайн без проктора</option>
             <option value="format_error">Ошибка формы проведения</option>
