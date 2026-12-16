@@ -1124,6 +1124,8 @@
   function filterEvents(events, filters) {
     if (!filters) return events;
     const q = normKey(filters.search || "");
+    const dateFrom = filters.dateFrom || "";
+    const dateTo = filters.dateTo || "";
     const dept = filters.department || "";
     const disc = filters.discipline || "";
     const exam = filters.examiner || "";
@@ -1131,13 +1133,23 @@
     const prog = filters.program || "";
     const course = filters.course || "";
     const lang = filters.language || "";
-    const bldg = filters.building || "";
-    const room = filters.room || "";
+    const bldgs = Array.isArray(filters.buildings)
+      ? filters.buildings.filter(Boolean)
+      : filters.building
+        ? [filters.building]
+        : [];
+    const rms = Array.isArray(filters.rooms)
+      ? filters.rooms.filter(Boolean)
+      : filters.room
+        ? [filters.room]
+        : [];
     const fmt = filters.format || "";
     const status = filters.status || "";
 
     return events.filter((ev) => {
       if (q && !ev.searchBlob.includes(q)) return false;
+      if (dateFrom && (!ev.dateIso || ev.dateIso < dateFrom)) return false;
+      if (dateTo && (!ev.dateIso || ev.dateIso > dateTo)) return false;
       if (dept && ev.department !== dept) return false;
       if (disc && ev.discipline !== disc) return false;
       if (exam && ev.examiner !== exam) return false;
@@ -1151,8 +1163,8 @@
       if (prog && !ev.programs.includes(prog)) return false;
       if (course && !ev.courses.includes(course)) return false;
       if (lang && ev.language !== lang) return false;
-      if (bldg && ev.building !== bldg) return false;
-      if (room && ev.room !== room) return false;
+      if (bldgs.length && !bldgs.includes(ev.building)) return false;
+      if (rms.length && !rms.includes(ev.room)) return false;
 
       if (fmt) {
         if (fmt === "__EMPTY__" && ev.formatStatus !== "empty") return false;
@@ -1367,6 +1379,250 @@
     return wb;
   }
 
+  function buildPrintableSchedule(events, options) {
+    const opts = Object.assign({ collapseStreams: true, groupByBuildingFirst: false }, options || {});
+    const list = Array.isArray(events) ? events : [];
+
+    const sortBuildings = (a, b) => {
+      if (a === "Онлайн" && b !== "Онлайн") return 1;
+      if (b === "Онлайн" && a !== "Онлайн") return -1;
+      return a.localeCompare(b, "ru");
+    };
+    const sortRoomShort = (a, b) => a.localeCompare(b, "ru", { numeric: true });
+
+    const groupRoomItems = (roomEvents) => {
+      if (!opts.collapseStreams) {
+        return [...roomEvents]
+          .sort((a, b) => a.discipline.localeCompare(b.discipline, "ru") || (a.stream || "").localeCompare(b.stream || "", "ru", { numeric: true }))
+          .map((ev) => ({
+            discipline: ev.discipline,
+            department: ev.department,
+            examiner: ev.examiner,
+            proctorRaw: ev.proctorRaw,
+            formatCanonical: ev.formatCanonical,
+            formatStatus: ev.formatStatus,
+            students: ev.students,
+            streamCount: 1,
+            streams: ev.stream ? [ev.stream] : [],
+            languages: ev.language ? [ev.language] : [],
+            courses: [...ev.courses],
+            programs: [...ev.programs],
+            eventIds: [ev.id]
+          }));
+      }
+
+      const itemMap = new Map();
+      roomEvents.forEach((ev) => {
+        const key = `${normKey(ev.discipline)}|${normKey(ev.examiner)}|${normKey(ev.proctorRaw)}|${normKey(ev.formatCanonical)}`;
+        if (!itemMap.has(key)) {
+          itemMap.set(key, {
+            discipline: ev.discipline,
+            department: ev.department,
+            examiner: ev.examiner,
+            proctorRaw: ev.proctorRaw,
+            formatCanonical: ev.formatCanonical,
+            formatStatus: ev.formatStatus,
+            students: 0,
+            streamCount: 0,
+            streams: [],
+            languagesSet: new Set(),
+            coursesSet: new Set(),
+            programsSet: new Set(),
+            eventIds: []
+          });
+        }
+        const item = itemMap.get(key);
+        item.students += ev.students || 0;
+        item.streamCount++;
+        if (ev.stream) item.streams.push(ev.stream);
+        if (ev.language) item.languagesSet.add(ev.language);
+        ev.courses.forEach((c) => item.coursesSet.add(c));
+        ev.programs.forEach((p) => item.programsSet.add(p));
+        item.eventIds.push(ev.id);
+      });
+
+      return Array.from(itemMap.values())
+        .map((it) => ({
+          discipline: it.discipline,
+          department: it.department,
+          examiner: it.examiner,
+          proctorRaw: it.proctorRaw,
+          formatCanonical: it.formatCanonical,
+          formatStatus: it.formatStatus,
+          students: it.students,
+          streamCount: it.streamCount,
+          streams: it.streams,
+          languages: Array.from(it.languagesSet).sort((a, b) => a.localeCompare(b, "ru")),
+          courses: Array.from(it.coursesSet).sort((a, b) => (parseInt(a, 10) || 99) - (parseInt(b, 10) || 99)),
+          programs: Array.from(it.programsSet).sort((a, b) => a.localeCompare(b, "ru")),
+          eventIds: it.eventIds
+        }))
+        .sort((a, b) => a.discipline.localeCompare(b.discipline, "ru") || (a.examiner || "").localeCompare(b.examiner || "", "ru"));
+    };
+
+    const buildDaysHierarchy = (srcEvents) => {
+      const dayMap = new Map();
+      srcEvents.forEach((ev) => {
+        const dKey = ev.dateIso || "no-date";
+        if (!dayMap.has(dKey)) {
+          dayMap.set(dKey, {
+            dateIso: ev.dateIso || "",
+            dateDisplay: ev.dateDisplay || "Без даты",
+            dateHuman: ev.dateIso ? formatDateHuman(ev.dateIso) : "Без даты",
+            events: []
+          });
+        }
+        dayMap.get(dKey).events.push(ev);
+      });
+
+      const sortedKeys = Array.from(dayMap.keys()).sort((a, b) => {
+        if (a === "no-date") return 1;
+        if (b === "no-date") return -1;
+        return a.localeCompare(b);
+      });
+
+      return sortedKeys.map((dKey) => {
+        const dEntry = dayMap.get(dKey);
+        const slotMap = new Map();
+        dEntry.events.forEach((ev) => {
+          const tKey = ev.time || "—";
+          if (!slotMap.has(tKey)) slotMap.set(tKey, []);
+          slotMap.get(tKey).push(ev);
+        });
+
+        const uniqueRoomsSet = new Set();
+        let dayRowCount = 0;
+
+        const slots = Array.from(slotMap.keys())
+          .sort()
+          .map((tKey) => {
+            const slotEvents = slotMap.get(tKey);
+            const bldgMap = new Map();
+            slotEvents.forEach((ev) => {
+              const bKey = ev.building || "Не указана";
+              if (!bldgMap.has(bKey)) bldgMap.set(bKey, []);
+              bldgMap.get(bKey).push(ev);
+            });
+
+            let slotRowCount = 0;
+            const buildings = Array.from(bldgMap.keys())
+              .sort(sortBuildings)
+              .map((bKey) => {
+                const bEvents = bldgMap.get(bKey);
+                const roomMap = new Map();
+                bEvents.forEach((ev) => {
+                  const rKey = ev.room || "Не указана";
+                  uniqueRoomsSet.add(rKey);
+                  if (!roomMap.has(rKey)) {
+                    roomMap.set(rKey, {
+                      room: rKey,
+                      roomShort: ev.roomShort || rKey,
+                      isOnline: ev.isOnline,
+                      events: []
+                    });
+                  }
+                  roomMap.get(rKey).events.push(ev);
+                });
+
+                let bldgRowCount = 0;
+                const rooms = Array.from(roomMap.values())
+                  .sort((a, b) => sortRoomShort(a.roomShort, b.roomShort))
+                  .map((rObj) => {
+                    const items = groupRoomItems(rObj.events);
+                    const roomTotalStudents = rObj.events.reduce((s, e) => s + (e.students || 0), 0);
+                    bldgRowCount += items.length;
+                    return {
+                      room: rObj.room,
+                      roomShort: rObj.roomShort,
+                      isOnline: rObj.isOnline,
+                      roomTotalStudents,
+                      roomStreamCount: rObj.events.length,
+                      rowCount: items.length,
+                      items
+                    };
+                  });
+
+                slotRowCount += bldgRowCount;
+                return {
+                  building: bKey,
+                  rowCount: bldgRowCount,
+                  totalStudents: bEvents.reduce((s, e) => s + (e.students || 0), 0),
+                  totalStreams: bEvents.length,
+                  rooms
+                };
+              });
+
+            dayRowCount += slotRowCount;
+            return {
+              time: tKey,
+              rowCount: slotRowCount,
+              totalStudents: slotEvents.reduce((s, e) => s + (e.students || 0), 0),
+              totalStreams: slotEvents.length,
+              buildings
+            };
+          });
+
+        return {
+          dateIso: dEntry.dateIso,
+          dateDisplay: dEntry.dateDisplay,
+          dateHuman: dEntry.dateHuman,
+          totalStreams: dEntry.events.length,
+          totalStudents: dEntry.events.reduce((s, e) => s + (e.students || 0), 0),
+          uniqueRoomsCount: uniqueRoomsSet.size,
+          rowCount: dayRowCount,
+          slots
+        };
+      });
+    };
+
+    const totalStudents = list.reduce((s, e) => s + (e.students || 0), 0);
+    const allDaysSet = new Set(list.map((e) => e.dateIso).filter(Boolean));
+    const allBuildingsSet = new Set(list.map((e) => e.building).filter(Boolean));
+
+    if (!opts.groupByBuildingFirst) {
+      return {
+        mode: "day",
+        totalEvents: list.length,
+        totalStudents,
+        totalDays: allDaysSet.size,
+        totalBuildings: allBuildingsSet.size,
+        days: buildDaysHierarchy(list),
+        buildings: []
+      };
+    }
+
+    const byBldg = new Map();
+    list.forEach((ev) => {
+      const bKey = ev.building || "Не указана";
+      if (!byBldg.has(bKey)) byBldg.set(bKey, []);
+      byBldg.get(bKey).push(ev);
+    });
+
+    const buildings = Array.from(byBldg.keys())
+      .sort(sortBuildings)
+      .map((bKey) => {
+        const bEvents = byBldg.get(bKey);
+        const days = buildDaysHierarchy(bEvents);
+        return {
+          building: bKey,
+          totalStreams: bEvents.length,
+          totalStudents: bEvents.reduce((s, e) => s + (e.students || 0), 0),
+          daysCount: days.length,
+          days
+        };
+      });
+
+    return {
+      mode: "building",
+      totalEvents: list.length,
+      totalStudents,
+      totalDays: allDaysSet.size,
+      totalBuildings: buildings.length,
+      days: [],
+      buildings
+    };
+  }
+
   function formatDateHuman(iso) {
     if (!iso) return "";
     const parts = iso.split("-");
@@ -1404,6 +1660,7 @@
     filterEvents,
     buildErrorReportWorkbook,
     buildFilteredTableWorkbook,
+    buildPrintableSchedule,
     formatDateHuman
   };
 });

@@ -42,16 +42,22 @@
     regPageSize: 50,
     regCompact: false,
 
+    // Print tab state
+    printPageBreak: "none", // "none" | "day" | "building"
+    printCollapseStreams: true,
+
     // Global filters
     filters: {
       search: "",
+      dateFrom: "",
+      dateTo: "",
       examiner: "",
       proctor: "",
       discipline: "",
       program: "",
       department: "",
-      building: "",
-      room: "",
+      buildings: [],
+      rooms: [],
       course: "",
       language: "",
       format: "",
@@ -85,20 +91,30 @@
   }
 
   function hasActiveFilters() {
-    return Object.values(state.filters).some((v) => v !== "");
+    return Object.values(state.filters).some((v) => (Array.isArray(v) ? v.length > 0 : v !== ""));
   }
 
   function setFilter(key, value, opts) {
-    state.filters[key] = value || "";
+    if (Array.isArray(state.filters[key])) {
+      state.filters[key] = Array.isArray(value) ? [...value] : value ? [value] : [];
+    } else {
+      state.filters[key] = value || "";
+    }
     state.regPage = 1;
+    if (key === "buildings") {
+      refreshRoomComboItems();
+    }
     syncFilterControls();
     recomputeFiltered(opts && opts.autoAdjustCalendar);
     renderAll();
   }
 
   function clearAllFilters() {
-    Object.keys(state.filters).forEach((k) => (state.filters[k] = ""));
+    Object.keys(state.filters).forEach((k) => {
+      state.filters[k] = Array.isArray(state.filters[k]) ? [] : "";
+    });
     state.regPage = 1;
+    refreshRoomComboItems();
     syncFilterControls();
     recomputeFiltered(false);
     renderAll();
@@ -273,6 +289,148 @@
     return api;
   }
 
+  // ---------- Multi-Select Searchable Combobox Component ----------
+  function createMultiCombobox(containerId, filterKey, emptyAllLabel) {
+    const root = document.getElementById(containerId);
+    root.innerHTML = `
+      <div class="combo-input-wrap">
+        <input type="text" class="combo-input" readonly placeholder="${esc(emptyAllLabel)}" />
+        <span class="combo-caret">▾</span>
+        <button type="button" class="combo-clear" hidden title="Очистить выбор">×</button>
+      </div>
+      <div class="combo-menu">
+        <div class="combo-multi-toolbar">
+          <input type="text" class="combo-multi-search" placeholder="Быстрый поиск..." autocomplete="off" />
+          <div class="combo-multi-actions">
+            <button type="button" class="btn-link" data-multi-all>Выбрать все</button>
+            <button type="button" class="btn-link" data-multi-none>Сбросить</button>
+          </div>
+        </div>
+        <div class="combo-multi-list"></div>
+      </div>
+    `;
+
+    const input = root.querySelector(".combo-input");
+    const clearBtn = root.querySelector(".combo-clear");
+    const caret = root.querySelector(".combo-caret");
+    const menu = root.querySelector(".combo-menu");
+    const searchInput = root.querySelector(".combo-multi-search");
+    const listBox = root.querySelector(".combo-multi-list");
+
+    let items = [];
+    let isOpen = false;
+
+    function getSelected() {
+      return Array.isArray(state.filters[filterKey]) ? state.filters[filterKey] : [];
+    }
+
+    function renderMenuList() {
+      const q = (searchInput.value || "").trim().toLowerCase();
+      const selectedSet = new Set(getSelected());
+      let html = "";
+      let shown = 0;
+
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        if (q && !it.toLowerCase().includes(q)) continue;
+        const checked = selectedSet.has(it);
+        html += `
+          <label class="combo-check-opt ${checked ? "is-checked" : ""}">
+            <input type="checkbox" value="${esc(it)}" ${checked ? "checked" : ""} />
+            <span>${esc(it)}</span>
+          </label>
+        `;
+        shown++;
+      }
+
+      if (!shown) {
+        html = `<div class="combo-empty">Ничего не найдено</div>`;
+      }
+      listBox.innerHTML = html;
+    }
+
+    function open() {
+      Object.values(combos).forEach((c) => {
+        if (c !== api) c.close();
+      });
+      isOpen = true;
+      root.classList.add("open");
+      searchInput.value = "";
+      renderMenuList();
+      setTimeout(() => searchInput.focus(), 10);
+    }
+
+    function close() {
+      if (!isOpen) return;
+      isOpen = false;
+      root.classList.remove("open");
+      syncValue();
+    }
+
+    function syncValue() {
+      const sel = getSelected();
+      if (sel.length === 0) {
+        input.value = "";
+      } else if (sel.length === 1) {
+        input.value = sel[0];
+      } else {
+        input.value = `Выбрано: ${sel.length}`;
+      }
+      input.classList.toggle("has-value", sel.length > 0);
+      clearBtn.hidden = sel.length === 0;
+      caret.hidden = sel.length > 0;
+      if (isOpen) renderMenuList();
+    }
+
+    input.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isOpen) close();
+      else open();
+    });
+
+    searchInput.addEventListener("input", () => renderMenuList());
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+    });
+
+    listBox.addEventListener("change", (e) => {
+      const cb = e.target;
+      if (!cb || cb.type !== "checkbox") return;
+      const val = cb.value;
+      const cur = new Set(getSelected());
+      if (cb.checked) cur.add(val);
+      else cur.delete(val);
+      setFilter(filterKey, items.filter((it) => cur.has(it)), { autoAdjustCalendar: true });
+    });
+
+    menu.querySelector("[data-multi-all]").addEventListener("click", () => {
+      const q = (searchInput.value || "").trim().toLowerCase();
+      const visible = q ? items.filter((it) => it.toLowerCase().includes(q)) : items;
+      const merged = new Set([...getSelected(), ...visible]);
+      setFilter(filterKey, items.filter((it) => merged.has(it)), { autoAdjustCalendar: true });
+    });
+
+    menu.querySelector("[data-multi-none]").addEventListener("click", () => {
+      setFilter(filterKey, [], { autoAdjustCalendar: false });
+    });
+
+    clearBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setFilter(filterKey, [], { autoAdjustCalendar: false });
+      close();
+    });
+
+    const api = {
+      setItems(list) {
+        items = list || [];
+        syncValue();
+      },
+      syncValue,
+      close
+    };
+    return api;
+  }
+
   // Close open combobox on outside click
   document.addEventListener("click", (e) => {
     if (!e.target.closest(".combo-box")) {
@@ -304,10 +462,14 @@
     return found ? found.label : state.selectedMonth;
   }
 
-  function setPeriod(monthKey) {
+  function setPeriod(monthKey, keepDateRange) {
     state.selectedMonth = monthKey || "__ALL__";
     state.regPage = 1;
     state.roomsBuildingFilter = "";
+    if (!keepDateRange) {
+      state.filters.dateFrom = "";
+      state.filters.dateTo = "";
+    }
 
     runAnalysis();
     populateFilterOptions();
@@ -319,8 +481,10 @@
     if (state.filters.examiner && !f.examiners.includes(state.filters.examiner)) state.filters.examiner = "";
     if (state.filters.proctor && state.filters.proctor !== "__NONE__" && !f.proctors.includes(state.filters.proctor)) state.filters.proctor = "";
     if (state.filters.program && !f.programs.includes(state.filters.program)) state.filters.program = "";
-    if (state.filters.building && !f.buildings.includes(state.filters.building)) state.filters.building = "";
-    if (state.filters.room && !f.rooms.includes(state.filters.room)) state.filters.room = "";
+    if (state.filters.buildings.length) {
+      state.filters.buildings = state.filters.buildings.filter((b) => f.buildings.includes(b));
+    }
+    refreshRoomComboItems();
     if (state.filters.course && !f.courses.includes(state.filters.course)) state.filters.course = "";
     if (state.filters.language && !f.languages.includes(state.filters.language)) state.filters.language = "";
 
@@ -361,12 +525,15 @@
     document.getElementById("btnResetBaseline").hidden = !state.isCustomFile;
 
     // Reset filters on new file load
-    Object.keys(state.filters).forEach((k) => (state.filters[k] = ""));
+    Object.keys(state.filters).forEach((k) => {
+      state.filters[k] = Array.isArray(state.filters[k]) ? [] : "";
+    });
     state.regPage = 1;
     state.roomsBuildingFilter = "";
 
     runAnalysis();
     populateFilterOptions();
+    syncDateRangeBounds();
     syncFilterControls();
     syncCalendarAndRoomsToPeriod();
     recomputeFiltered(false);
@@ -415,16 +582,50 @@
     sel.innerHTML = html;
   }
 
+  function getRoomsForSelectedBuildings() {
+    if (!state.analysis) return [];
+    const selBldgs = state.filters.buildings;
+    if (!selBldgs || !selBldgs.length) return state.analysis.facets.rooms;
+    const set = new Set();
+    state.analysis.events.forEach((ev) => {
+      if (selBldgs.includes(ev.building) && ev.room) set.add(ev.room);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "ru"));
+  }
+
+  function refreshRoomComboItems() {
+    const allowedRooms = getRoomsForSelectedBuildings();
+    if (state.filters.rooms.length) {
+      state.filters.rooms = state.filters.rooms.filter((r) => allowedRooms.includes(r));
+    }
+    if (combos.room) combos.room.setItems(allowedRooms);
+  }
+
+  function syncDateRangeBounds() {
+    const allDates = state.rawEvents.map((e) => e.dateIso).filter(Boolean).sort();
+    const minD = allDates[0] || "";
+    const maxD = allDates[allDates.length - 1] || "";
+    ["fDateFrom", "fDateTo"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) {
+        if (minD) el.min = minD;
+        else el.removeAttribute("min");
+        if (maxD) el.max = maxD;
+        else el.removeAttribute("max");
+      }
+    });
+  }
+
   function populateFilterOptions() {
     const f = state.analysis.facets;
     combos.examiner.setItems(f.examiners);
     combos.proctor.setItems(f.proctors);
     combos.discipline.setItems(f.disciplines);
     combos.program.setItems(f.programs);
-    combos.room.setItems(f.rooms);
+    combos.buildings.setItems(f.buildings);
+    refreshRoomComboItems();
 
     populateSelect("fDepartment", f.departments, "Все факультеты / отделы");
-    populateSelect("fBuilding", f.buildings, "Все корпуса");
     populateSelect("fCourse", f.courses, "Все");
     populateSelect("fLanguage", f.languages, "Все отделения");
   }
@@ -435,8 +636,11 @@
     if (searchEl.value !== f.search) searchEl.value = f.search;
     document.getElementById("fSearchClear").hidden = !f.search;
 
+    document.getElementById("fDateFrom").value = f.dateFrom;
+    document.getElementById("fDateTo").value = f.dateTo;
+    document.getElementById("btnClearDateRange").hidden = !f.dateFrom && !f.dateTo;
+
     document.getElementById("fDepartment").value = f.department;
-    document.getElementById("fBuilding").value = f.building;
     document.getElementById("fCourse").value = f.course;
     document.getElementById("fLanguage").value = f.language;
     document.getElementById("fFormat").value = f.format;
@@ -537,20 +741,28 @@
     // Active filter chips
     const chipLabels = {
       search: "Поиск",
+      dateFrom: "Дата с",
+      dateTo: "Дата по",
       examiner: "Экзаменатор",
       proctor: "Проктор",
       discipline: "Дисциплина",
       program: "ОП",
       department: "Факультет",
-      building: "Корпус",
-      room: "Аудитория",
+      buildings: "Корпус",
+      rooms: "Аудитория",
       course: "Курс",
       language: "Язык",
       format: "Форма",
       status: "Статус"
     };
 
+    const fmtIsoShort = (iso) => {
+      const p = String(iso || "").split("-");
+      return p.length === 3 ? `${p[2]}.${p[1]}.${p[0]}` : iso;
+    };
+
     const formatValLabel = (kName, v) => {
+      if (kName === "dateFrom" || kName === "dateTo") return fmtIsoShort(v);
       if (kName === "proctor" && v === "__NONE__") return "Без проктора";
       if (kName === "format") {
         if (v === "__EMPTY__") return "Не заполнено";
@@ -565,13 +777,21 @@
     };
 
     const chipsEl = document.getElementById("activeChips");
-    const entries = Object.entries(state.filters).filter(([, v]) => v !== "");
-    chipsEl.innerHTML = entries
+    const chipItems = [];
+    Object.entries(state.filters).forEach(([kName, v]) => {
+      if (Array.isArray(v)) {
+        v.forEach((item) => chipItems.push({ kName, val: item, label: `${chipLabels[kName]}: ${item}` }));
+      } else if (v !== "") {
+        chipItems.push({ kName, val: "", label: `${chipLabels[kName]}: ${formatValLabel(kName, v)}` });
+      }
+    });
+
+    chipsEl.innerHTML = chipItems
       .map(
-        ([kName, v]) => `
+        (ch) => `
         <span class="chip">
-          <span>${esc(chipLabels[kName])}: ${esc(formatValLabel(kName, v))}</span>
-          <button type="button" data-clear-filter="${esc(kName)}" aria-label="Убрать фильтр">×</button>
+          <span>${esc(ch.label)}</span>
+          <button type="button" data-clear-filter="${esc(ch.kName)}" data-clear-val="${esc(ch.val)}" aria-label="Убрать фильтр">×</button>
         </span>`
       )
       .join("");
@@ -579,7 +799,7 @@
     const filtStudents = state.filteredEvents.reduce((s, e) => s + e.students, 0);
     document.getElementById("filterSummaryText").innerHTML =
       `Показано: <strong>${state.filteredEvents.length}</strong> из ${state.analysis.events.length} событий • <strong>${filtStudents.toLocaleString("ru-RU")}</strong> студ.`;
-    document.getElementById("btnClearFilters").hidden = entries.length === 0;
+    document.getElementById("btnClearFilters").hidden = chipItems.length === 0;
   }
 
   function renderAll() {
@@ -593,6 +813,7 @@
     else if (state.activeTab === "rooms") renderRoomsTab();
     else if (state.activeTab === "staff") renderStaffTab();
     else if (state.activeTab === "registry") renderRegistryTab();
+    else if (state.activeTab === "print") renderPrintTab();
   }
 
   // ---------- TAB 1: Overview & Anomaly Control ----------
@@ -1697,7 +1918,7 @@
       });
     });
     panel.querySelectorAll("[data-filter-room]").forEach((el) => {
-      el.addEventListener("click", () => setFilter("room", el.dataset.filterRoom, { autoAdjustCalendar: true }));
+      el.addEventListener("click", () => setFilter("rooms", [el.dataset.filterRoom], { autoAdjustCalendar: true }));
     });
   }
 
@@ -2015,6 +2236,250 @@
     });
   }
 
+  // ---------- TAB 6: Printable Schedule Sheet ----------
+  function renderDayPrintTable(day, includeBuildingCol) {
+    let rowsHtml = "";
+    const colSpanTotal = includeBuildingCol ? 8 : 7;
+
+    day.slots.forEach((slot, sIdx) => {
+      slot.buildings.forEach((bldgBlock, bIdx) => {
+        let isFirstRowOfBldg = true;
+        bldgBlock.rooms.forEach((room) => {
+          room.items.forEach((item, iIdx) => {
+            const trClasses = [];
+            if (sIdx > 0 && bIdx === 0 && iIdx === 0 && room === bldgBlock.rooms[0]) {
+              trClasses.push("print-slot-sep");
+            }
+
+            let cells = "";
+            if (isFirstRowOfBldg) {
+              cells += `<td class="pt-time" rowspan="${bldgBlock.rowCount}">${esc(slot.time)}</td>`;
+              if (includeBuildingCol) {
+                cells += `<td class="pt-bldg" rowspan="${bldgBlock.rowCount}">${esc(bldgBlock.building)}</td>`;
+              }
+              isFirstRowOfBldg = false;
+            }
+
+            if (iIdx === 0) {
+              const showRoomTotal = room.items.length > 1 || room.roomStreamCount > 1;
+              cells += `<td class="pt-room" rowspan="${room.items.length}">
+                <strong>${esc(room.roomShort)}</strong>
+                ${showRoomTotal ? `<div class="pt-sub">всего ${room.roomTotalStudents} ст.</div>` : ""}
+              </td>`;
+            }
+
+            let discSub = "";
+            if (state.printCollapseStreams) {
+              if (item.streamCount > 1) {
+                const langsShort = item.languages.map((l) => l.replace(" отделение", "")).join("/");
+                discSub = `<div class="pt-sub">${item.streamCount} пот. • ${esc(langsShort)}</div>`;
+              } else {
+                const langShort = item.languages.map((l) => l.replace(" отделение", "")).join("/");
+                const crs = item.courses.length ? ` • ${item.courses.join(",")} к.` : "";
+                discSub = `<div class="pt-sub">${esc(item.streams[0] || "")}${langShort ? ` • ${esc(langShort)}` : ""}${crs}</div>`;
+              }
+            } else {
+              const langShort = item.languages.map((l) => l.replace(" отделение", "")).join("/");
+              const crs = item.courses.length ? ` • ${item.courses.join(",")} к.` : "";
+              discSub = `<div class="pt-sub">${esc(item.streams[0] || "")}${langShort ? ` • ${esc(langShort)}` : ""}${crs}</div>`;
+            }
+
+            const procHtml = item.proctorRaw ? esc(item.proctorRaw) : `<span class="pt-empty">—</span>`;
+            const fmtHtml = item.formatStatus === "valid" ? esc(item.formatCanonical) : `<span class="pt-empty">—</span>`;
+
+            cells += `
+              <td>
+                <div class="pt-disc-name">${esc(item.discipline)}</div>
+                ${discSub}
+              </td>
+              <td>${esc(item.examiner || "—")}</td>
+              <td>${procHtml}</td>
+              <td class="pt-fmt">${fmtHtml}</td>
+              <td class="pt-stud">${item.students}</td>
+            `;
+
+            rowsHtml += `<tr class="${trClasses.join(" ")}">${cells}</tr>`;
+          });
+        });
+      });
+    });
+
+    if (!rowsHtml) {
+      rowsHtml = `<tr><td colspan="${colSpanTotal}" class="pt-empty">Нет событий</td></tr>`;
+    }
+
+    return `
+      <div class="print-table-wrap">
+        <table class="print-table">
+          <thead>
+            <tr>
+              <th>Время</th>
+              ${includeBuildingCol ? "<th>Корпус</th>" : ""}
+              <th>Аудитория</th>
+              <th>Дисциплина</th>
+              <th>Экзаменатор</th>
+              <th>Проктор</th>
+              <th>Форма</th>
+              <th style="text-align:right">Студ.</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  function buildPrintFilterPills() {
+    const f = state.filters;
+    const pills = [];
+    const fmtIso = (iso) => {
+      const p = String(iso || "").split("-");
+      return p.length === 3 ? `${p[2]}.${p[1]}.${p[0]}` : iso;
+    };
+
+    if (f.dateFrom || f.dateTo) {
+      pills.push(`Даты: ${f.dateFrom ? fmtIso(f.dateFrom) : "…"} — ${f.dateTo ? fmtIso(f.dateTo) : "…"}`);
+    } else {
+      pills.push(`Период: ${getPeriodLabel()}`);
+    }
+    if (f.buildings.length) pills.push(`Корпуса: ${f.buildings.join(", ")}`);
+    if (f.rooms.length) pills.push(`Аудитории: ${f.rooms.join(", ")}`);
+    if (f.department) pills.push(`Отдел: ${f.department}`);
+    if (f.discipline) pills.push(`Дисциплина: ${f.discipline}`);
+    if (f.examiner) pills.push(`Экзаменатор: ${f.examiner}`);
+    if (f.proctor) pills.push(`Проктор: ${f.proctor === "__NONE__" ? "Без проктора" : f.proctor}`);
+    if (f.program) pills.push(`ОП: ${f.program}`);
+    if (f.course) pills.push(`Курс: ${f.course}`);
+    if (f.language) pills.push(`Отделение: ${f.language}`);
+    if (f.search) pills.push(`Поиск: «${f.search}»`);
+    return pills;
+  }
+
+  function renderPrintTab() {
+    const panel = document.getElementById("panel-print");
+    const isBldgBreak = state.printPageBreak === "building";
+    const schedule = E.buildPrintableSchedule(state.filteredEvents, {
+      collapseStreams: state.printCollapseStreams,
+      groupByBuildingFirst: isBldgBreak
+    });
+
+    const filterSummaryList = buildPrintFilterPills();
+    let contentHtml = "";
+
+    if (!schedule.totalEvents) {
+      contentHtml = `<div class="empty-state"><div class="empty-state-ico">🖨</div>Нет экзаменов для печати по выбранным фильтрам. Измените период или сбросьте фильтры.</div>`;
+    } else if (!isBldgBreak) {
+      contentHtml = schedule.days
+        .map((day, idx) => {
+          const breakCls = state.printPageBreak === "day" && idx > 0 ? "print-page-break" : "";
+          return `
+            <div class="print-section-block ${breakCls}">
+              <div class="print-day-header">
+                <span>📅 ${esc(day.dateHuman)}</span>
+                <span class="print-day-meta">${day.totalStreams} пот. • ${day.uniqueRoomsCount} ауд. • ${day.totalStudents.toLocaleString("ru-RU")} студ.</span>
+              </div>
+              ${renderDayPrintTable(day, true)}
+            </div>
+          `;
+        })
+        .join("");
+    } else {
+      contentHtml = schedule.buildings
+        .map((bldg, idx) => {
+          const breakCls = idx > 0 ? "print-page-break" : "";
+          return `
+            <div class="print-section-block ${breakCls}">
+              <div class="print-bldg-banner">
+                <span>🏢 ${esc(bldg.building)}</span>
+                <span class="print-day-meta">${bldg.daysCount} дн. • ${bldg.totalStreams} пот. • ${bldg.totalStudents.toLocaleString("ru-RU")} студ.</span>
+              </div>
+              ${bldg.days
+                .map(
+                  (day) => `
+                  <div class="print-section-block">
+                    <div class="print-day-header">
+                      <span>📅 ${esc(day.dateHuman)}</span>
+                      <span class="print-day-meta">${day.totalStreams} пот. • ${day.uniqueRoomsCount} ауд. • ${day.totalStudents.toLocaleString("ru-RU")} студ.</span>
+                    </div>
+                    ${renderDayPrintTable(day, false)}
+                  </div>
+                `
+                )
+                .join("")}
+            </div>
+          `;
+        })
+        .join("");
+    }
+
+    panel.innerHTML = `
+      <div class="print-toolbar">
+        <div class="print-toolbar-left">
+          <div class="segmented" role="group" aria-label="Разрывы страниц при печати">
+            <button type="button" class="${state.printPageBreak === "none" ? "active" : ""}" data-print-break="none">Подряд</button>
+            <button type="button" class="${state.printPageBreak === "day" ? "active" : ""}" data-print-break="day">Новый лист на день</button>
+            <button type="button" class="${state.printPageBreak === "building" ? "active" : ""}" data-print-break="building">Новый лист на корпус</button>
+          </div>
+
+          <label class="online-toggle" title="Объединить потоки одной дисциплины в одной аудитории и просуммировать количество студентов">
+            <input type="checkbox" id="printCollapseToggle" ${state.printCollapseStreams ? "checked" : ""} />
+            <span>Схлопывать одноименные потоки</span>
+          </label>
+        </div>
+
+        <div class="print-toolbar-right">
+          <button type="button" id="btnPrintOpenFilters" class="btn btn-secondary">⚙ Фильтры корпусов и аудиторий</button>
+          <button type="button" id="btnPrintNow" class="btn btn-primary" ${schedule.totalEvents === 0 ? "disabled" : ""}>🖨 Печать / PDF</button>
+        </div>
+      </div>
+
+      <div class="print-sheet">
+        <div class="print-doc-header">
+          <div>
+            <h2 class="print-doc-title">Расписание экзаменов — печатная ведомость</h2>
+            <div class="print-doc-subtitle">${esc(state.meta.title || "")}${state.meta.exportDateDisplay ? ` • Выгрузка от ${esc(state.meta.exportDateDisplay)}` : ""}</div>
+            <div class="print-doc-filters">
+              ${filterSummaryList.map((t) => `<span class="pill pill-muted">${esc(t)}</span>`).join("")}
+            </div>
+          </div>
+          <div class="print-doc-totals">
+            <div>Дней: <strong>${schedule.totalDays}</strong> • Корпусов: <strong>${schedule.totalBuildings}</strong></div>
+            <div>Потоков: <strong>${schedule.totalEvents}</strong> • Студентов: <strong>${schedule.totalStudents.toLocaleString("ru-RU")}</strong></div>
+          </div>
+        </div>
+
+        ${contentHtml}
+      </div>
+    `;
+
+    panel.querySelectorAll("[data-print-break]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.printPageBreak = btn.dataset.printBreak;
+        renderPrintTab();
+      });
+    });
+
+    document.getElementById("printCollapseToggle").addEventListener("change", (e) => {
+      state.printCollapseStreams = e.target.checked;
+      renderPrintTab();
+    });
+
+    document.getElementById("btnPrintOpenFilters").addEventListener("click", () => {
+      const row = document.getElementById("extraFiltersRow");
+      const toggleBtn = document.getElementById("btnToggleMoreFilters");
+      if (row.classList.contains("collapsed")) {
+        row.classList.remove("collapsed");
+        toggleBtn.querySelector("span").textContent = "Свернуть фильтры";
+        toggleBtn.querySelector(".chev").textContent = "▴";
+      }
+      document.querySelector(".filter-panel").scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+
+    document.getElementById("btnPrintNow").addEventListener("click", () => {
+      window.print();
+    });
+  }
+
   // ---------- Modals ----------
   function openEventModal(eventId) {
     const ev = state.analysis.events.find((e) => e.id === eventId);
@@ -2088,7 +2553,7 @@
     `;
     document.getElementById("modFilterRoom").addEventListener("click", () => {
       closeModal();
-      setFilter("room", roomName, { autoAdjustCalendar: true });
+      setFilter("rooms", [roomName], { autoAdjustCalendar: true });
     });
     document.getElementById("modOpenDay").addEventListener("click", () => {
       closeModal();
@@ -2182,7 +2647,8 @@
     });
     combos.discipline = createCombobox("combo-discipline", "discipline", "Все дисциплины");
     combos.program = createCombobox("combo-program", "program", "Все программы");
-    combos.room = createCombobox("combo-room", "room", "Все аудитории");
+    combos.buildings = createMultiCombobox("combo-buildings", "buildings", "Все корпуса");
+    combos.room = createMultiCombobox("combo-room", "rooms", "Все аудитории");
 
     // Topbar listeners
     document.getElementById("btnThemeToggle").addEventListener("click", () => {
@@ -2256,11 +2722,54 @@
     });
     document.getElementById("fSearchClear").addEventListener("click", () => setFilter("search", "", { autoAdjustCalendar: false }));
 
-    ["Department", "Building", "Course", "Language", "Format", "Status"].forEach((name) => {
+    ["Department", "Course", "Language", "Format", "Status"].forEach((name) => {
       const key = name.toLowerCase();
       document.getElementById(`f${name}`).addEventListener("change", (e) => {
         setFilter(key, e.target.value, { autoAdjustCalendar: true });
       });
+    });
+
+    const handleDateRangeChange = () => {
+      const df = document.getElementById("fDateFrom").value;
+      const dt = document.getElementById("fDateTo").value;
+      state.filters.dateFrom = df;
+      state.filters.dateTo = dt;
+      state.regPage = 1;
+
+      // Ensure global month slice covers the selected date range
+      if ((df || dt) && state.selectedMonth !== "__ALL__") {
+        const mFrom = df ? df.slice(0, 7) : "";
+        const mTo = dt ? dt.slice(0, 7) : "";
+        const outOfSlice =
+          (mFrom && mFrom !== state.selectedMonth) ||
+          (mTo && mTo !== state.selectedMonth);
+        if (outOfSlice) {
+          const sameSingleMonth = mFrom && mTo && mFrom === mTo && state.allMonths.some((m) => m.key === mFrom);
+          const singleBoundMonth = !mFrom && mTo && state.allMonths.some((m) => m.key === mTo)
+            ? mTo
+            : !mTo && mFrom && state.allMonths.some((m) => m.key === mFrom)
+              ? mFrom
+              : "";
+          const targetMonth = sameSingleMonth ? mFrom : singleBoundMonth || "__ALL__";
+          setPeriod(targetMonth, true);
+          return;
+        }
+      }
+
+      syncFilterControls();
+      recomputeFiltered(true);
+      renderAll();
+    };
+
+    document.getElementById("fDateFrom").addEventListener("change", handleDateRangeChange);
+    document.getElementById("fDateTo").addEventListener("change", handleDateRangeChange);
+    document.getElementById("btnClearDateRange").addEventListener("click", () => {
+      state.filters.dateFrom = "";
+      state.filters.dateTo = "";
+      state.regPage = 1;
+      syncFilterControls();
+      recomputeFiltered(false);
+      renderAll();
     });
 
     document.getElementById("btnToggleMoreFilters").addEventListener("click", (e) => {
@@ -2275,7 +2784,14 @@
 
     document.getElementById("activeChips").addEventListener("click", (e) => {
       const btn = e.target.closest("[data-clear-filter]");
-      if (btn) setFilter(btn.dataset.clearFilter, "", { autoAdjustCalendar: false });
+      if (!btn) return;
+      const key = btn.dataset.clearFilter;
+      const val = btn.dataset.clearVal || "";
+      if (Array.isArray(state.filters[key])) {
+        setFilter(key, state.filters[key].filter((x) => x !== val), { autoAdjustCalendar: false });
+      } else {
+        setFilter(key, "", { autoAdjustCalendar: false });
+      }
     });
 
     // Tab switching

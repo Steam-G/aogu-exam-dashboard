@@ -82,11 +82,18 @@
   </header>
 
   <main class="container">
-    <!-- Global Period (Month) Selector Bar -->
+    <!-- Global Period (Month & Date Range) Selector Bar -->
     <section class="period-bar" aria-label="Глобальный выбор периода">
       <div class="period-bar-left">
         <span class="period-label">📆 Период данных:</span>
         <div class="period-pills" id="globalPeriodPills"></div>
+        <div class="period-range-group">
+          <span class="period-range-label">Диапазон:</span>
+          <input type="date" id="fDateFrom" class="period-date-input" aria-label="Дата с" title="Начало периода (включительно)" />
+          <span class="period-range-sep">—</span>
+          <input type="date" id="fDateTo" class="period-date-input" aria-label="Дата по" title="Конец периода (включительно)" />
+          <button type="button" id="btnClearDateRange" class="btn-icon-mini" hidden title="Сбросить диапазон дат">×</button>
+        </div>
       </div>
       <div class="period-meta" id="globalPeriodMeta"></div>
     </section>
@@ -138,13 +145,13 @@
           <select id="fDepartment"></select>
         </div>
 
-        <div class="filter-field">
-          <label for="fBuilding">Корпус</label>
-          <select id="fBuilding"></select>
+        <div class="filter-field" data-combo="buildings">
+          <label>Корпуса (мультивыбор)</label>
+          <div class="combo-box" id="combo-buildings"></div>
         </div>
 
         <div class="filter-field" data-combo="room">
-          <label>Аудитория</label>
+          <label>Аудитории (мультивыбор)</label>
           <div class="combo-box" id="combo-room"></div>
         </div>
 
@@ -222,6 +229,10 @@
         <span>Реестр экзаменов</span>
         <span class="tab-badge badge-neutral" id="tabBadgeRegistry">0</span>
       </button>
+      <button type="button" class="tab-btn" role="tab" data-tab="print" aria-selected="false">
+        <span class="tab-ico">🖨</span>
+        <span>Печатная форма</span>
+      </button>
     </nav>
 
     <!-- TAB 1: Exam Calendar (Default) -->
@@ -238,6 +249,9 @@
 
     <!-- TAB 5: Full Exam Registry Table -->
     <section class="tab-panel" id="panel-registry" role="tabpanel"></section>
+
+    <!-- TAB 6: Printable Schedule Sheet -->
+    <section class="tab-panel" id="panel-print" role="tabpanel"></section>
   </main>
 
   <!-- Event / Slot Detail Modal -->
